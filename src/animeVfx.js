@@ -119,76 +119,72 @@ export function drawMagicRibbonTrail(ctx, trail, accentColor, isRainbow, elapsed
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Draw tapered translucent outer aura + glowing inner core segment by segment
-  for (let i = 1; i < trail.length; i++) {
-    const prev = trail[i - 1];
-    const curr = trail[i];
-    const t = i / (trail.length - 1); // 0 = tail end, 1 = cat end
-    const lifeAlpha = Math.min(1, curr.life / 0.28);
-    const a = t * t * lifeAlpha;
-    if (a < 0.02) continue;
+  const last = trail[trail.length - 1];
+  const baseW = 11 * (last.widthScale || 1);
 
-    const width = (3.5 + t * 14) * (curr.widthScale || 1);
-
-    if (isRainbow) {
-      // Soft pastel rainbow multi-band ribbon like Video 2!
-      const bands = [
-        { off: -width * 0.42, col: `rgba(244, 114, 182, ${0.42 * a})` },
-        { off: -width * 0.14, col: `rgba(253, 224, 71, ${0.44 * a})` },
-        { off:  width * 0.14, col: `rgba(110, 231, 183, ${0.42 * a})` },
-        { off:  width * 0.42, col: `rgba(147, 197, 253, ${0.42 * a})` }
-      ];
-      bands.forEach(b => {
-        ctx.strokeStyle = b.col;
-        ctx.lineWidth = Math.max(2, width * 0.42);
-        ctx.beginPath();
-        ctx.moveTo(prev.x, prev.y + b.off);
-        ctx.lineTo(curr.x, curr.y + b.off);
-        ctx.stroke();
-      });
-    } else {
-      ctx.strokeStyle = accentColor;
-      ctx.globalAlpha = 0.34 * a;
-      ctx.lineWidth = width;
+  if (isRainbow) {
+    const bands = [
+      { off: -baseW * 0.42, col: 'rgba(244, 114, 182, 0.38)' },
+      { off: -baseW * 0.14, col: 'rgba(253, 224, 71, 0.40)' },
+      { off:  baseW * 0.14, col: 'rgba(110, 231, 183, 0.38)' },
+      { off:  baseW * 0.42, col: 'rgba(147, 197, 253, 0.38)' }
+    ];
+    for (let b = 0; b < bands.length; b++) {
+      ctx.strokeStyle = bands[b].col;
+      ctx.lineWidth = Math.max(2.5, baseW * 0.44);
       ctx.beginPath();
-      ctx.moveTo(prev.x, prev.y);
-      ctx.lineTo(curr.x, curr.y);
+      for (let i = 0; i < trail.length; i++) {
+        const pt = trail[i];
+        if (i === 0) ctx.moveTo(pt.x, pt.y + bands[b].off);
+        else ctx.lineTo(pt.x, pt.y + bands[b].off);
+      }
       ctx.stroke();
     }
-
-    // Crisp glowing white silk filament core (signature anime magic stream!)
-    ctx.globalAlpha = 0.78 * a;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = Math.max(1.2, width * 0.24);
+  } else {
+    ctx.strokeStyle = accentColor;
+    ctx.globalAlpha = 0.32;
+    ctx.lineWidth = baseW;
     ctx.beginPath();
-    ctx.moveTo(prev.x, prev.y);
-    ctx.lineTo(curr.x, curr.y);
+    for (let i = 0; i < trail.length; i++) {
+      if (i === 0) ctx.moveTo(trail[i].x, trail[i].y);
+      else ctx.lineTo(trail[i].x, trail[i].y);
+    }
     ctx.stroke();
   }
 
+  // Crisp glowing white silk filament core
+  ctx.globalAlpha = 0.72;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(1.5, baseW * 0.25);
+  ctx.beginPath();
+  for (let i = 0; i < trail.length; i++) {
+    if (i === 0) ctx.moveTo(trail[i].x, trail[i].y);
+    else ctx.lineTo(trail[i].x, trail[i].y);
+  }
+  ctx.stroke();
+
   // Tiny twinkling stars dancing along the ribbon
-  ctx.globalAlpha = 1;
-  for (let i = 2; i < trail.length - 1; i += 3) {
+  for (let i = 2; i < trail.length - 1; i += 4) {
     const pt = trail[i];
     const t = i / (trail.length - 1);
     const a = t * Math.min(1, pt.life / 0.28);
     if (a < 0.15) continue;
     const wave = Math.sin(elapsed * 8 + i * 1.3) * 10;
-    const sr = (3.5 + t * 3.5);
-    ctx.save();
-    ctx.translate(pt.x, pt.y + wave);
+    const sr = 3.5 + t * 3.5;
     ctx.globalAlpha = a * 0.9;
     ctx.fillStyle = isRainbow ? ['#fbcfe8', '#fef08a', '#a7f3d0', '#bae6fd'][i % 4] : '#ffffff';
+    const sx = pt.x, sy = pt.y + wave;
     ctx.beginPath();
-    for (let k = 0; k < 8; k++) {
-      const ang = (k * Math.PI) / 4;
-      const rad = k % 2 === 0 ? sr : sr * 0.36;
-      if (k === 0) ctx.moveTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
-      else ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
-    }
+    ctx.moveTo(sx + sr, sy);
+    ctx.lineTo(sx + sr * 0.36, sy + sr * 0.36);
+    ctx.lineTo(sx, sy + sr);
+    ctx.lineTo(sx - sr * 0.36, sy + sr * 0.36);
+    ctx.lineTo(sx - sr, sy);
+    ctx.lineTo(sx - sr * 0.36, sy - sr * 0.36);
+    ctx.lineTo(sx, sy - sr);
+    ctx.lineTo(sx + sr * 0.36, sy - sr * 0.36);
     ctx.closePath();
     ctx.fill();
-    ctx.restore();
   }
 
   ctx.restore();

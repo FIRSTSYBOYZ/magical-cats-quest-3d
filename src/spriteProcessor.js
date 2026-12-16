@@ -238,6 +238,7 @@ export async function loadAllGameAssets(catalog, onProgress) {
   report();
 
   const sheets = {};
+  const walkSheets = {};
   await Promise.all(
     catalog.map(async def => {
       sheets[def.id] = await loadProcessedCatSheet(def.sheet);
@@ -245,5 +246,5 @@ export async function loadAllGameAssets(catalog, onProgress) {
     })
   );
 
-  return { meadowImg, sheets };
+  return { meadowImg, sheets, walkSheets };
 }

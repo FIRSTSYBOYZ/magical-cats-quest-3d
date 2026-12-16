@@ -1,5 +1,6 @@
 import { CAT_CATALOG, CHURU_FLAVORS } from './catCatalog.js';
 import { loadAllGameAssets } from './spriteProcessor.js';
+import { drawWarpedSprite } from './spriteWarp.js';
 import { SoundEngine } from './audio.js';
 import {
   drawAnimeHandsBack,
@@ -82,9 +83,11 @@ export async function bootGame() {
   const toastPower = document.getElementById('toastPower');
 
   const sound = new SoundEngine();
+  const showFps = new URLSearchParams(window.location.search).get('fps') === '1';
+  let fpsFrames = 0, fpsAccum = 0, fpsDisplay = null;
 
   // --- LOAD & CHROMA-KEY ALL 17 ANIME SPRITE SHEETS + WATERCOLOR MEADOW ---
-  const { meadowImg, sheets } = await loadAllGameAssets(CAT_CATALOG, (pct, done, total) => {
+  const { meadowImg, sheets, walkSheets } = await loadAllGameAssets(CAT_CATALOG, (pct, done, total) => {
     if (loadingBarFill) loadingBarFill.style.width = `${Math.round(pct * 100)}%`;
     if (loadingText) loadingText.textContent = `กำลังปลุกน้องแมว 2.5D ทั้ง 17 ตัว... (${done}/${total})`;
   });
@@ -184,11 +187,21 @@ export async function bootGame() {
   // --- CREATE ALL 17 MAGICAL 2.5D ANIME CATS ---
   const cats = CAT_CATALOG.map((def, idx) => ({
     def,
+    index: idx,
     frames: sheets[def.id],
+    walkFrames: (walkSheets && walkSheets[def.id]) || null,
     x: def.home[0] * W,
     y: def.home[1] * H,
     altitude: 0,
     vz: 0,
+    curSpeed: 0,
+    swayLag: 0,
+    lastFrameObj: null,
+    lastMode: 'side',
+    lastState: 'idle',
+    fadeFromFrame: null,
+    fadeFromMode: 'side',
+    fadeT: 0,
     dir: idx % 2 === 0 ? 1 : -1, // 1 = facing right, -1 = facing left
     targetDir: idx % 2 === 0 ? 1 : -1,
     turnTimer: 0,
@@ -483,6 +496,7 @@ export async function bootGame() {
 
   function startCatCast(cat, manual = false, targetInfo = null) {
     cat.state = 'cast';
+    cat.curSpeed = 0;
     cat.actionTimer = 0;
     cat.actionFired = false;
     cat.spellTarget = targetInfo;
@@ -503,6 +517,7 @@ export async function bootGame() {
 
   function startCatPounce(cat, mouse) {
     cat.state = 'pounce';
+    cat.curSpeed = 0;
     cat.actionTimer = 0;
     cat.actionFired = false;
     cat.chaseTargetId = mouse.id;
@@ -631,6 +646,11 @@ export async function bootGame() {
     if (cat.buffTimer > 0) { cat.buffTimer -= dt; if (cat.buffTimer <= 0) cat.buffType = null; }
     if (cat.lickCooldown > 0) cat.lickCooldown = Math.max(0, cat.lickCooldown - dt);
     if (cat.landBounceTimer > 0) cat.landBounceTimer = Math.max(0, cat.landBounceTimer - dt);
+    if (cat.fadeT > 0) cat.fadeT = Math.max(0, cat.fadeT - dt);
+
+    // Lagged sway for organic picked-up follow-through
+    const targetSway = cat.state === 'picked' ? clamp(cat.pendulumAngle * 0.14, -0.06, 0.06) : 0;
+    cat.swayLag += (targetSway - cat.swayLag) * Math.min(1, dt * 8);
 
     // Anime release-hands graceful opening animation (00:01 of Video 2!)
     if (cat.state === 'picked') {
@@ -674,6 +694,7 @@ export async function bootGame() {
       const dist = Math.hypot(pointerX - cat.x, pointerY - cat.y);
       if (dist < 138 && isSqueezingChuru) {
         cat.state = 'lick';
+        cat.curSpeed = 0;
         setCatTargetDir(cat, pointerX >= cat.x ? 1 : -1);
         if (cat.lickCooldown <= 0) {
           cat.lickCooldown = 0.92;
@@ -731,6 +752,7 @@ export async function bootGame() {
       cat.altitude += cat.vz * dt;
       if (cat.altitude <= 0) {
         cat.altitude = 0; cat.vz = 0;
+        cat.curSpeed = 0;
         cat.landBounceTimer = 0.28; // Cushioned elastic landing squash!
         spawnParticle({ x: cat.x, y: cat.y, size: 18, color: '#ffffff', kind: 'ring', maxLife: 0.42 });
         if (mode === 'playing') {
@@ -809,16 +831,24 @@ export async function bootGame() {
       if (cat.actionTimer >= 1.08) { cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.8 + Math.random() * 2.2; }
     } else if (cat.state === 'chase') {
       const m = mice.find(item => item.id === cat.chaseTargetId);
-      if (!m) { cat.state = 'idle'; cat.stateTimer = 0.6; }
+      if (!m) { cat.curSpeed = 0; cat.state = 'idle'; cat.stateTimer = 0.6; }
       else {
         const dx = m.x - cat.x, dy = m.y - cat.y, d = Math.hypot(dx, dy);
         if (d < 110) startCatPounce(cat, m);
         else {
-          const sp = cat.def.speed * 1.75 * spdMul;
-          cat.x += (dx / d) * Math.min(d, sp * dt);
-          cat.y += (dy / d) * Math.min(d, sp * 0.72 * dt);
+          let targetSpd = cat.def.speed * 1.75 * spdMul;
+          if (d < 140) targetSpd *= Math.max(0.5, d / 140);
+          cat.curSpeed += (targetSpd - cat.curSpeed) * Math.min(1, dt * 5);
+          const prevX = cat.x, prevY = cat.y;
+          const stepDist = Math.min(d, cat.curSpeed * dt);
+          cat.x += (dx / d) * stepDist;
+          cat.y += (dy / d) * stepDist * 0.72;
+          const moved = Math.hypot(cat.x - prevX, cat.y - prevY);
           setCatTargetDir(cat, dx >= 0 ? 1 : -1);
-          cat.walkPhase += dt * 13.5 * spdMul;
+          const ds = getDepthScale(cat.y) * cat.def.baseScale;
+          const frameCount = cat.walkFrames ? 8 : 4;
+          const pxPerFrame = 30 * ds * (4 / frameCount);
+          cat.walkPhase += moved / Math.max(4, pxPerFrame);
           if (Math.random() < dt * 7.5) {
             spawnParticle({ x: cat.x - cat.dir * 32, y: cat.y - 26 - Math.random() * 26, vx: -cat.dir * 120, vy: 0, size: 28, color: '#ffffff', kind: 'streak', maxLife: 0.34 });
           }
@@ -856,18 +886,22 @@ export async function bootGame() {
           if (cat.actionTimer >= 0.42) { cat.flightStage = 'flap'; cat.flightCycle = 0; cat.flapCount = 0; }
         }
       } else if (cat.flightStage === 'flare') {
+        cat.curSpeed *= Math.max(0, 1 - dt * 5);
         cat.altitude -= 175 * dt;
         if (cat.altitude <= 0) {
-          cat.altitude = 0; cat.vz = 0; cat.landBounceTimer = 0.25;
+          cat.altitude = 0; cat.vz = 0; cat.curSpeed = 0; cat.landBounceTimer = 0.25;
           spawnParticle({ x: cat.x, y: cat.y - 4, size: 18, color: '#ffffff', kind: 'ring', maxLife: 0.48 });
           cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 2.0 + Math.random() * 2.2;
         }
       } else if (d < 55) {
         cat.flightStage = 'flare'; cat.actionTimer = 0;
       } else {
-        const sp = cat.def.speed * (cat.flightStage === 'glide' ? 1.88 : 1.50) * spdMul;
-        cat.x += (dx / d) * Math.min(d, sp * dt);
-        cat.y += (dy / d) * Math.min(d, sp * 0.65 * dt);
+        let targetSpd = cat.def.speed * (cat.flightStage === 'glide' ? 1.88 : 1.50) * spdMul;
+        if (d < 70) targetSpd *= Math.max(0.25, d / 70);
+        cat.curSpeed += (targetSpd - cat.curSpeed) * Math.min(1, dt * 5);
+        const stepDist = Math.min(d, cat.curSpeed * dt);
+        cat.x += (dx / d) * stepDist;
+        cat.y += (dy / d) * stepDist * 0.65;
         setCatTargetDir(cat, dx >= 0 ? 1 : -1);
 
         if (cat.flightStage === 'flap') {
@@ -906,7 +940,8 @@ export async function bootGame() {
     } else if (cat.state === 'walk' || cat.state === 'run') {
       const isRun = cat.state === 'run';
       const dx = cat.targetX - cat.x, dy = cat.targetY - cat.y, d = Math.hypot(dx, dy);
-      if (d < 18) {
+      if (d < 16) {
+        cat.curSpeed = 0;
         if (mode === 'playing') {
           const rIdx = questRings.findIndex(q => q.catId === cat.def.id && Math.hypot(q.x - cat.x, q.y - cat.y) < 90);
           if (rIdx !== -1) { completeQuestRing(rIdx, cat); return; }
@@ -919,11 +954,19 @@ export async function bootGame() {
           cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 2.4 + Math.random() * 2.6;
         }
       } else {
-        const sp = cat.def.speed * (isRun ? 1.65 : 1.0) * spdMul;
-        cat.x += (dx / d) * Math.min(d, sp * dt);
-        cat.y += (dy / d) * Math.min(d, sp * 0.68 * dt);
+        let targetSpd = cat.def.speed * (isRun ? 1.65 : 1.0) * spdMul;
+        if (d < 70) targetSpd *= Math.max(0.25, d / 70);
+        cat.curSpeed += (targetSpd - cat.curSpeed) * Math.min(1, dt * 5);
+        const prevX = cat.x, prevY = cat.y;
+        const stepDist = Math.min(d, cat.curSpeed * dt);
+        cat.x += (dx / d) * stepDist;
+        cat.y += (dy / d) * stepDist * 0.68;
+        const moved = Math.hypot(cat.x - prevX, cat.y - prevY);
         setCatTargetDir(cat, dx >= 0 ? 1 : -1);
-        cat.walkPhase += dt * (isRun ? 12.8 : 8.6) * spdMul;
+        const ds = getDepthScale(cat.y) * cat.def.baseScale;
+        const frameCount = cat.walkFrames ? 8 : 4;
+        const pxPerFrame = (isRun ? 30 : 18) * ds * (4 / frameCount);
+        cat.walkPhase += moved / Math.max(4, pxPerFrame);
 
         // Footstep pawprints & anime shedding feathers / speed streaks / wind swirls!
         const stepIdx = Math.floor(cat.walkPhase);
@@ -1357,21 +1400,21 @@ export async function bootGame() {
     ctx.restore();
   }
 
-  // --- DRAW A 2.5D ANIME CAT WITH HANDS, RIBBON TRAILS, SUB-FRAME MOTION BLEND & CAST HELIX ---
+  // --- DRAW A 2.5D ANIME CAT WITH STRIP-WARP, EASING, FOOT-SYNC, CROSSFADE & HANDS ---
   function drawCat25D(cat) {
     const ds = getDepthScale(cat.y) * cat.def.baseScale;
     const frames = cat.frames;
     const isRainbow = Boolean(cat.def.rainbowRibbon || feverActiveTimer > 0);
+    const idPhase = cat.index * 1.37;
 
     // 0. Draw continuous silky anime magic/speed ribbon trail BEHIND the cat!
     if (cat.trail.length >= 3) {
       drawMagicRibbonTrail(ctx, cat.trail, cat.def.accent, isRainbow, elapsed);
     }
 
-    // 1. Choose exact sprite frame (0..7) + optional sub-frame blend for ultra-fluid anime motion!
+    // 1. Choose exact sprite frame (walk8 when moving if available, else 8-pose sheet) + warp params
     let frameIdx = 0;
-    let blendFrameIdx = -1;
-    let blendAlpha = 0;
+    let activeFrames = frames;
     let rot = 0;
     let extraY = 0;
     let sx = 1;
@@ -1379,56 +1422,87 @@ export async function bootGame() {
     let skewY = 0;
     const breath = Math.sin(cat.breathPhase);
 
+    const wp = {
+      tailLift: 0,
+      tailShear: 0,
+      spineBend: 0,
+      headBob: 0,
+      breathe: 0.015,
+      sway: 0,
+      isRun: false
+    };
+
     if (cat.state === 'picked') {
       frameIdx = cat.actionTimer > 0.72 ? 7 : 6;
       rot = cat.pendulumAngle;
       sx = 0.98 + breath * 0.02;
       sy = 1.02 - breath * 0.02;
+      wp.sway = cat.swayLag;
+      wp.breathe = 0.02 + 0.01 * breath;
     } else if (cat.state === 'falling') {
       frameIdx = cat.def.canFly ? 3 : 6;
       rot = cat.dir * 0.08;
+      wp.tailLift = 0.028 * Math.sin(elapsed * 6 + idPhase);
+      wp.sway = 0.02 * Math.sin(elapsed * 7 + idPhase);
     } else if (cat.state === 'fly') {
       if (cat.flightStage === 'takeoff') {
         frameIdx = cat.actionTimer < 0.16 ? 4 : 5;
         sy = cat.actionTimer < 0.16 ? 0.88 : 1.08;
         sx = cat.actionTimer < 0.16 ? 1.1 : 0.94;
+        wp.sway = 0.02 * Math.sin(cat.actionTimer * 10);
       } else if (cat.flightStage === 'flare') {
         frameIdx = 5;
         rot = -cat.dir * 0.14;
+        wp.sway = -0.025 * cat.dir;
       } else if (cat.flightStage === 'glide') {
         frameIdx = 3;
         rot = Math.sin(elapsed * 3.2 + cat.breathPhase) * 0.10 - cat.dir * 0.06;
         extraY = Math.sin(elapsed * 4.0 + cat.breathPhase) * 5;
+        wp.spineBend = 0.015 * Math.sin(elapsed * 3.5 + idPhase);
+        wp.tailLift = 0.042 * Math.sin(elapsed * 3.0 + idPhase - 0.8);
+        wp.tailShear = 0.18 * Math.sin(elapsed * 2.6 + idPhase - 1.0);
+        wp.headBob = -0.01 * Math.sin(elapsed * 3.5 + idPhase);
       } else {
         const p = cat.flightCycle % 1;
         frameIdx = p < 0.18 ? 1 : p < 0.35 ? 2 : p < 0.68 ? 3 : 0;
         rot = -cat.dir * (0.14 - (p < 0.35 ? p * 0.3 : 0.06));
         sy = p < 0.35 ? 1.05 : 0.96;
+        const pRad = p * Math.PI * 2;
+        wp.spineBend = 0.028 * Math.sin(pRad);
+        wp.tailLift = 0.045 * Math.sin(pRad - 0.28 * Math.PI * 2);
+        wp.tailShear = 0.22 * Math.sin(pRad - 0.35 * Math.PI * 2);
+        wp.headBob = -0.55 * wp.spineBend;
       }
     } else if (cat.state === 'walk' || cat.state === 'run' || cat.state === 'chase') {
       const isFast = cat.state === 'run' || cat.state === 'chase';
-      const fFloat = cat.walkPhase % 4;
-      frameIdx = Math.floor(fFloat);
-      const frac = fFloat - frameIdx;
-      // Smooth anime motion cross-dissolve during transitions!
-      if (frac > 0.68) {
-        blendFrameIdx = (frameIdx + 1) % 4;
-        blendAlpha = ((frac - 0.68) / 0.32) * 0.28;
-      }
-      const strideArc = Math.abs(Math.sin(cat.walkPhase * Math.PI * 0.5));
-      extraY = -strideArc * (isFast ? 14 : 5) * ds;
-      rot = Math.sin(cat.walkPhase * Math.PI * 0.5) * (isFast ? 0.08 : 0.032) - (isFast ? cat.dir * 0.05 : 0);
+      const cyc = cat.walkFrames ? 8 : 4;
+      if (cat.walkFrames) activeFrames = cat.walkFrames;
+      frameIdx = Math.floor(cat.walkPhase) % cyc;
+      const strideT = (cat.walkPhase % cyc) / cyc; // 0..1 per full 2-step cycle
+      const strideRad = strideT * Math.PI * 2;
+      const strideBounce = Math.abs(Math.sin(strideRad));
+
+      extraY = -strideBounce * (isFast ? 12 : 4.5) * ds;
+      rot = Math.sin(strideRad) * (isFast ? 0.075 : 0.03) - (isFast ? cat.dir * 0.045 : 0);
       if (isFast) {
-        sx = 1.05 + strideArc * 0.04;
-        sy = 0.95 - strideArc * 0.03;
+        sx = 1.04 + strideBounce * 0.04;
+        sy = 0.96 - strideBounce * 0.03;
       }
+
+      wp.isRun = isFast;
+      wp.spineBend = (isFast ? 0.035 : 0.015) * Math.sin(strideRad);
+      wp.tailLift = 0.034 * Math.sin(strideRad - 0.25 * Math.PI * 2);
+      wp.tailShear = (isFast ? 0.16 : 0.12) * Math.sin(strideRad - 0.35 * Math.PI * 2);
+      wp.headBob = -0.6 * wp.spineBend;
+      wp.breathe = 0.018 + 0.01 * Math.cos(strideRad);
     } else if (cat.state === 'pounce') {
       frameIdx = cat.actionTimer < 0.24 ? 4 : 3;
       sx = cat.actionTimer < 0.24 ? 1.12 : 0.94;
       sy = cat.actionTimer < 0.24 ? 0.86 : 1.08;
       rot = cat.actionTimer < 0.24 ? 0 : -cat.dir * 0.16;
+      wp.spineBend = cat.actionTimer < 0.24 ? 0.025 : -0.02;
+      wp.tailLift = 0.035 * Math.sin(cat.actionTimer * 10);
     } else if (cat.state === 'cast') {
-      // Exact 00:03 choreography: anticipation crouch -> graceful happy rear-up magic prance!
       frameIdx = cat.actionTimer < 0.18 ? 4 : 5;
       if (cat.actionTimer >= 0.18) {
         const u = Math.min(1, (cat.actionTimer - 0.18) / 0.95);
@@ -1439,25 +1513,35 @@ export async function bootGame() {
       } else {
         sx = 1.08; sy = 0.90;
       }
+      wp.sway = 0.03 * Math.sin(cat.actionTimer * 8);
+      wp.breathe = 0.026;
+      wp.tailLift = 0.025 * Math.sin(cat.actionTimer * 8);
     } else if (cat.state === 'eat') {
       frameIdx = 4;
       const chew = Math.abs(Math.sin(cat.actionTimer * 16));
       sy = 0.95 + chew * 0.08;
       sx = 1.04 - chew * 0.05;
+      wp.headBob = 0.018 * Math.sin(cat.actionTimer * 16);
+      wp.tailShear = 0.14 * Math.sin(cat.actionTimer * 5);
     } else if (cat.state === 'lick') {
       frameIdx = Math.floor(elapsed * 5) % 2 === 0 ? 4 : 3;
       const lickBob = Math.sin(elapsed * 14);
       rot = cat.dir * (0.04 + lickBob * 0.04);
       sy = 0.97 + Math.abs(lickBob) * 0.05;
+      wp.headBob = 0.018 * lickBob;
+      wp.tailLift = 0.03 * Math.sin(elapsed * 6 + idPhase);
+      wp.tailShear = 0.16 * Math.sin(elapsed * 5 + idPhase);
     } else if (cat.state === 'dance') {
       frameIdx = 5;
       extraY = -Math.abs(Math.sin(cat.actionTimer * 10)) * 22;
       rot = Math.sin(cat.actionTimer * 10) * 0.12;
+      wp.sway = 0.035 * Math.sin(cat.actionTimer * 8);
+      wp.breathe = 0.025;
     } else {
-      // IDLE — 17 Unique Signature Idle Motions!
+      // IDLE — 17 Unique Signature Idle Motions + Strip Warp Breathing & Tail Sway!
       const t = cat.idleTime;
-      sx = 1 - breath * 0.016;
-      sy = 1 + breath * 0.024;
+      sx = 1 - breath * 0.012;
+      sy = 1 + breath * 0.018;
       switch (cat.def.idleKind) {
         case 'rainbowPrance':
           frameIdx = Math.sin(t * 2.2) > 0.2 ? 3 : 5;
@@ -1477,7 +1561,19 @@ export async function bootGame() {
         case 'cloudBounce': frameIdx = Math.sin(t * 3.4) > 0 ? 3 : 4; extraY = -Math.abs(Math.sin(t * 3.4)) * 12; break;
         default: frameIdx = Math.sin(t * 1.5) > 0.45 ? 3 : 0; break;
       }
+
+      wp.breathe = 0.02 + 0.015 * Math.sin(cat.breathPhase);
+      wp.tailLift = 0.035 * Math.sin(elapsed * 2.2 + cat.breathPhase);
+      wp.tailShear = 0.18 * Math.sin(elapsed * 1.7 + idPhase);
+      wp.headBob = 0.012 * Math.sin(elapsed * 1.3 + idPhase);
+      wp.sway = 0.022 * Math.sin(elapsed * 2.0 + idPhase);
     }
+
+    const drawMode = (activeFrames === frames && frameIdx === 5)
+      ? 'upright'
+      : (activeFrames === frames && (frameIdx === 6 || frameIdx === 7))
+        ? 'front'
+        : 'side';
 
     // Cushioned elastic landing squash-and-stretch!
     if (cat.landBounceTimer > 0) {
@@ -1525,8 +1621,20 @@ export async function bootGame() {
     ctx.fill();
     ctx.restore();
 
-    // 4. Compute Sprite Dimensions & Draw Back Anime Hands if Held/Releasing!
-    const fr = frames[frameIdx] || frames[0];
+    // 4. Compute Sprite Dimensions & State-Transition Crossfade Bookkeeping
+    const fr = activeFrames[frameIdx] || frames[0];
+    const isWalkCycle = s => s === 'walk' || s === 'run' || s === 'chase';
+    if (cat.state !== cat.lastState) {
+      if (cat.lastFrameObj && cat.lastFrameObj !== fr && !(isWalkCycle(cat.state) && isWalkCycle(cat.lastState))) {
+        cat.fadeFromFrame = cat.lastFrameObj;
+        cat.fadeFromMode = cat.lastMode || 'side';
+        cat.fadeT = 0.14;
+      }
+      cat.lastState = cat.state;
+    }
+    cat.lastFrameObj = fr;
+    cat.lastMode = drawMode;
+
     const drawH = 104 * ds * fr.heightRatio;
     const drawW = drawH * fr.aspect;
     const drawX = cat.x;
@@ -1538,23 +1646,24 @@ export async function bootGame() {
       drawAnimeHandsBack(ctx, hx, hy, drawW, drawH, ds, cat.pendulumAngle, cat.handsOpenProg);
     }
 
-    // 5. Draw Crisp Hand-Drawn Anime Sprite Frame (with subtle sub-frame blend for smooth motion!)
+    // 5. Draw Strip-Warped Anime Sprite Frame (+ Crossfade when transitioning states!)
     ctx.save();
     ctx.translate(drawX, drawY);
     ctx.rotate(rot);
     ctx.transform(cat.dir * sx * turnScaleX, skewY, 0, sy, 0, 0);
 
-    ctx.drawImage(fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH);
-
-    if (blendFrameIdx !== -1 && blendAlpha > 0.02) {
-      const bfr = frames[blendFrameIdx];
-      if (bfr) {
-        const bH = 104 * ds * bfr.heightRatio;
-        const bW = bH * bfr.aspect;
-        ctx.globalAlpha = blendAlpha;
-        ctx.drawImage(bfr.canvas, -bW * 0.5, -bH + 6, bW, bH);
-        ctx.globalAlpha = 1;
-      }
+    if (cat.fadeT > 0 && cat.fadeFromFrame) {
+      const fadeRatio = clamp(cat.fadeT / 0.14, 0, 1);
+      const oldFr = cat.fadeFromFrame;
+      const oldH = 104 * ds * oldFr.heightRatio;
+      const oldW = oldH * oldFr.aspect;
+      ctx.globalAlpha = fadeRatio;
+      drawWarpedSprite(ctx, oldFr.canvas, -oldW * 0.5, -oldH + 6, oldW, oldH, cat.fadeFromMode, wp);
+      ctx.globalAlpha = 1 - fadeRatio * 0.5;
+      drawWarpedSprite(ctx, fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH, drawMode, wp);
+      ctx.globalAlpha = 1;
+    } else {
+      drawWarpedSprite(ctx, fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH, drawMode, wp);
     }
 
     // Animated cute pink licking tongue when licking Churu!
@@ -1793,6 +1902,19 @@ export async function bootGame() {
       ctx.restore();
     }
 
+    if (showFps && fpsDisplay !== null) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,252,244,0.88)';
+      ctx.strokeStyle = 'rgba(168,139,108,0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(16, 56, 92, 26, 13); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = fpsDisplay >= 50 ? '#15803d' : '#dc2626';
+      ctx.font = '800 13px "Segoe UI", monospace';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(`FPS: ${fpsDisplay}`, 62, 69);
+      ctx.restore();
+    }
+
     ctx.restore();
   }
 
@@ -1877,6 +1999,7 @@ export async function bootGame() {
       lastDragX = pt.x;
       dragMoved = false;
       cat.state = 'picked';
+      cat.curSpeed = 0;
       cat.actionTimer = 0;
       cat.vz = 0;
       cat.pendulumAngle = 0;
@@ -1999,7 +2122,7 @@ export async function bootGame() {
 
   // --- CANVAS HI-DPI RESIZE ---
   function handleResize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2067,8 +2190,19 @@ export async function bootGame() {
 
   // --- MAIN ANIMATION LOOP ---
   function animate(now) {
-    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    const rawDt = Math.max(0.001, (now - lastTs) / 1000);
+    const dt = Math.min(0.05, rawDt);
     lastTs = now;
+
+    if (showFps) {
+      fpsFrames++;
+      fpsAccum += rawDt;
+      if (fpsAccum >= 1.0) {
+        fpsDisplay = Math.round(fpsFrames / fpsAccum);
+        fpsFrames = 0;
+        fpsAccum = 0;
+      }
+    }
 
     if (isPlaying) {
       elapsed += dt;
