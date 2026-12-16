@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Magical Cats Rig Lab (Dev)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", "Noto Sans Thai", system-ui, sans-serif;
+      background: linear-gradient(135deg, #d8f1fa 0%, #e7f6dc 100%);
+      color: #3f2e24;
+      min-height: 100vh;
+      display: flex; flex-direction: column; align-items: center; padding: 18px;
+    }
+    h1 { font-size: 20px; margin-bottom: 8px; }
+    .bar {
+      display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+      background: rgba(255,252,245,0.92); padding: 8px 16px; border-radius: 999px;
+      box-shadow: 0 6px 20px rgba(60,45,30,0.12); margin-bottom: 14px; font-size: 13px;
+    }
+    button {
+      border: 1.5px solid #e5d5bc; background: #fffdf8; color: #4a3728;
+      border-radius: 999px; padding: 5px 12px; font-weight: 700; cursor: pointer;
+    }
+    button.active { background: linear-gradient(135deg, #f59e0b, #ec4899); color: #fff; border-color: transparent; }
+    #labCanvas {
+      width: min(96vw, 1120px); aspect-ratio: 16 / 9;
+      background: #eaf7df; border-radius: 20px; border: 3px solid #fff;
+      box-shadow: 0 18px 46px rgba(45,70,50,0.18);
+    }
+    .legend { margin-top: 10px; font-size: 12.5px; color: #6b5344; }
+  </style>
+</head>
+<body>
+  <h1>🦴 Skeletal Parts Rig Lab (Pilot: Rainbow Crown & Cloud)</h1>
+  <div class="bar">
+    <span>State: <strong id="stateLabel">idle</strong></span>
+    <button id="toggleDotsBtn" class="active">กด D: แสดงจุด Anchor (ON)</button>
+    <button id="toggleAutoBtn" class="active">Auto Cycle 3s (ON)</button>
+    <button data-state="idle">Idle</button>
+    <button data-state="walk">Walk</button>
+    <button data-state="run">Run</button>
+    <button data-state="fly">Fly</button>
+    <button data-state="cast">Cast</button>
+  </div>
+  <canvas id="labCanvas" width="1120" height="630"></canvas>
+  <div class="legend">
+    URL overrides: <code>?cat=cloud&amp;neck=0.82,0.28&amp;shoulderNear=0.72,0.80&amp;hipNear=0.24,0.80&amp;tailBase=0.04,0.36&amp;wingBase=0.50,0.12</code>
+  </div>
+  <script type="module" src="./src/rigLab.js"></script>
+</body>
+</html>

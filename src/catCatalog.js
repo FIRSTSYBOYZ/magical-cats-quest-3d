@@ -7,6 +7,7 @@ export const CAT_CATALOG = [
     icon: '👑',
     power: 'ริบบิ้นเวทมนตร์สายรุ้ง',
     sheet: './assets/cat_rainbow_crown.jpg',
+    walkSheet: './assets/walk_rainbowCrown.jpg',
     accent: '#ec4899',
     particle: '#fbcfe8',
     note: 880.0,

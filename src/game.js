@@ -1,6 +1,7 @@
 import { CAT_CATALOG, CHURU_FLAVORS } from './catCatalog.js';
 import { loadAllGameAssets } from './spriteProcessor.js';
 import { drawWarpedSprite } from './spriteWarp.js';
+import { buildRig, drawRig, computeRigPose } from './rigCat.js';
 import { SoundEngine } from './audio.js';
 import {
   drawAnimeHandsBack,
@@ -87,7 +88,7 @@ export async function bootGame() {
   let fpsFrames = 0, fpsAccum = 0, fpsDisplay = null;
 
   // --- LOAD & CHROMA-KEY ALL 17 ANIME SPRITE SHEETS + WATERCOLOR MEADOW ---
-  const { meadowImg, sheets, walkSheets } = await loadAllGameAssets(CAT_CATALOG, (pct, done, total) => {
+  const { meadowImg, sheets, walkSheets, partsSheets } = await loadAllGameAssets(CAT_CATALOG, (pct, done, total) => {
     if (loadingBarFill) loadingBarFill.style.width = `${Math.round(pct * 100)}%`;
     if (loadingText) loadingText.textContent = `กำลังปลุกน้องแมว 2.5D ทั้ง 17 ตัว... (${done}/${total})`;
   });
@@ -190,6 +191,11 @@ export async function bootGame() {
     index: idx,
     frames: sheets[def.id],
     walkFrames: (walkSheets && walkSheets[def.id]) || null,
+    rig: (partsSheets && partsSheets[def.id]) ? buildRig(partsSheets[def.id], def) : null,
+    rigPhase: Math.random() * Math.PI * 2,
+    lastWasRig: false,
+    fadeFromRig: false,
+    fadeFromPose: null,
     x: def.home[0] * W,
     y: def.home[1] * H,
     altitude: 0,
@@ -849,6 +855,7 @@ export async function bootGame() {
           const frameCount = cat.walkFrames ? 8 : 4;
           const pxPerFrame = 30 * ds * (4 / frameCount);
           cat.walkPhase += moved / Math.max(4, pxPerFrame);
+          cat.rigPhase += (moved / Math.max(20, 95 * ds)) * Math.PI * 2;
           if (Math.random() < dt * 7.5) {
             spawnParticle({ x: cat.x - cat.dir * 32, y: cat.y - 26 - Math.random() * 26, vx: -cat.dir * 120, vy: 0, size: 28, color: '#ffffff', kind: 'streak', maxLife: 0.34 });
           }
@@ -967,6 +974,7 @@ export async function bootGame() {
         const frameCount = cat.walkFrames ? 8 : 4;
         const pxPerFrame = (isRun ? 30 : 18) * ds * (4 / frameCount);
         cat.walkPhase += moved / Math.max(4, pxPerFrame);
+        cat.rigPhase += (moved / Math.max(20, (isRun ? 95 : 70) * ds)) * Math.PI * 2;
 
         // Footstep pawprints & anime shedding feathers / speed streaks / wind swirls!
         const stepIdx = Math.floor(cat.walkPhase);
@@ -1621,24 +1629,32 @@ export async function bootGame() {
     ctx.fill();
     ctx.restore();
 
-    // 4. Compute Sprite Dimensions & State-Transition Crossfade Bookkeeping
+    // 4. Compute Sprite Dimensions, Optional Skeletal Rig Pose & Crossfade Bookkeeping
     const fr = activeFrames[frameIdx] || frames[0];
+    const rigPose = cat.rig ? computeRigPose(cat, elapsed, 0.016) : null;
+    const useRigNow = Boolean(cat.rig && rigPose);
+
     const isWalkCycle = s => s === 'walk' || s === 'run' || s === 'chase';
-    if (cat.state !== cat.lastState) {
-      if (cat.lastFrameObj && cat.lastFrameObj !== fr && !(isWalkCycle(cat.state) && isWalkCycle(cat.lastState))) {
+    if (cat.state !== cat.lastState || useRigNow !== cat.lastWasRig) {
+      const switchedRenderer = useRigNow !== cat.lastWasRig;
+      if (switchedRenderer || (cat.lastFrameObj && cat.lastFrameObj !== fr && !(isWalkCycle(cat.state) && isWalkCycle(cat.lastState)))) {
+        cat.fadeFromRig = cat.lastWasRig;
+        cat.fadeFromPose = cat.lastRigPose || null;
         cat.fadeFromFrame = cat.lastFrameObj;
         cat.fadeFromMode = cat.lastMode || 'side';
         cat.fadeT = 0.14;
       }
       cat.lastState = cat.state;
     }
+    cat.lastWasRig = useRigNow;
+    cat.lastRigPose = rigPose;
     cat.lastFrameObj = fr;
     cat.lastMode = drawMode;
 
-    const drawH = 104 * ds * fr.heightRatio;
-    const drawW = drawH * fr.aspect;
+    const drawH = useRigNow ? 104 * ds : 104 * ds * fr.heightRatio;
+    const drawW = useRigNow ? drawH * 1.15 : drawH * fr.aspect;
     const drawX = cat.x;
-    const drawY = cat.y - cat.altitude + extraY + turnHopY;
+    const drawY = cat.y - cat.altitude + (useRigNow ? 0 : extraY) + turnHopY;
 
     if (cat.handsVisible) {
       const hx = cat.state === 'picked' ? drawX : cat.handsAnchorX;
@@ -1646,24 +1662,36 @@ export async function bootGame() {
       drawAnimeHandsBack(ctx, hx, hy, drawW, drawH, ds, cat.pendulumAngle, cat.handsOpenProg);
     }
 
-    // 5. Draw Strip-Warped Anime Sprite Frame (+ Crossfade when transitioning states!)
+    // 5. Draw Skeletal Rig (Phase 3 Pilot) OR Strip-Warped Sprite (+ Crossfade!)
     ctx.save();
     ctx.translate(drawX, drawY);
-    ctx.rotate(rot);
+    if (!useRigNow) ctx.rotate(rot);
     ctx.transform(cat.dir * sx * turnScaleX, skewY, 0, sy, 0, 0);
 
-    if (cat.fadeT > 0 && cat.fadeFromFrame) {
+    const renderCurrent = () => {
+      if (useRigNow) {
+        drawRig(ctx, cat.rig, rigPose, 104 * ds, false);
+      } else {
+        drawWarpedSprite(ctx, fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH, drawMode, wp);
+      }
+    };
+
+    if (cat.fadeT > 0 && (cat.fadeFromRig || cat.fadeFromFrame)) {
       const fadeRatio = clamp(cat.fadeT / 0.14, 0, 1);
-      const oldFr = cat.fadeFromFrame;
-      const oldH = 104 * ds * oldFr.heightRatio;
-      const oldW = oldH * oldFr.aspect;
       ctx.globalAlpha = fadeRatio;
-      drawWarpedSprite(ctx, oldFr.canvas, -oldW * 0.5, -oldH + 6, oldW, oldH, cat.fadeFromMode, wp);
+      if (cat.fadeFromRig && cat.rig && cat.fadeFromPose) {
+        drawRig(ctx, cat.rig, cat.fadeFromPose, 104 * ds, false);
+      } else if (cat.fadeFromFrame) {
+        const oldFr = cat.fadeFromFrame;
+        const oldH = 104 * ds * oldFr.heightRatio;
+        const oldW = oldH * oldFr.aspect;
+        drawWarpedSprite(ctx, oldFr.canvas, -oldW * 0.5, -oldH + 6, oldW, oldH, cat.fadeFromMode, wp);
+      }
       ctx.globalAlpha = 1 - fadeRatio * 0.5;
-      drawWarpedSprite(ctx, fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH, drawMode, wp);
+      renderCurrent();
       ctx.globalAlpha = 1;
     } else {
-      drawWarpedSprite(ctx, fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH, drawMode, wp);
+      renderCurrent();
     }
 
     // Animated cute pink licking tongue when licking Churu!

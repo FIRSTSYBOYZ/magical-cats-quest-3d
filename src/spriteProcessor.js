@@ -1,5 +1,7 @@
-// High-Precision Flood-Fill Magenta (#FF00FF) Chroma-Key + Border Despill + Tight Foot-Baseline Slicer
-// Protects all interior pink/lavender/purple fur & sakura petals while eliminating 100% of outer magenta halo!
+// High-Precision Flood-Fill Magenta (#FF00FF) Chroma-Key + Border Despill + Slicers
+// Supports:
+// - loadProcessedCatSheet(src): 4x2 main pose sheet or 8-frame walk sheet
+// - loadPartsSheet(src): 4x2 skeletal body-parts sheet at unified scale (ratio = 1)
 
 function loadImage(src) {
   return new Promise((resolve, reject) => {
@@ -23,8 +25,7 @@ function isMagentaFringe(r, g, b) {
   return (rbMin - g) > 22 && rbDiff < 95 && g < 205;
 }
 
-// Extract 8 clean transparent frames (4 cols x 2 rows) from a magenta chroma-key JPEG
-export async function loadProcessedCatSheet(src) {
+async function chromaKeySheetToWorkCanvas(src) {
   const img = await loadImage(src);
   const fullW = img.naturalWidth;
   const fullH = img.naturalHeight;
@@ -40,7 +41,7 @@ export async function loadProcessedCatSheet(src) {
 
   // 1. Flood-fill from outer borders & cell grid lines to mark true background pixels
   const totalPx = fullW * fullH;
-  const bgMask = new Uint8Array(totalPx); // 0 = foreground, 1 = pure bg
+  const bgMask = new Uint8Array(totalPx);
   const queue = new Int32Array(totalPx);
   let qHead = 0, qTail = 0;
 
@@ -54,7 +55,6 @@ export async function loadProcessedCatSheet(src) {
     }
   };
 
-  // Seed outer perimeter + internal 4x2 grid divider lines (handles enclosed gaps between legs/tails too!)
   for (let x = 0; x < fullW; x++) {
     trySeed(x, 0);
     trySeed(x, fullH - 1);
@@ -67,7 +67,6 @@ export async function loadProcessedCatSheet(src) {
     trySeed(Math.floor(fullW * 0.50), y);
     trySeed(Math.floor(fullW * 0.75), y);
   }
-  // Also seed any pure bright magenta (#FF00FF, excess > 140) anywhere (catches closed loops between legs/tails!)
   for (let i = 0; i < totalPx; i++) {
     if (bgMask[i]) continue;
     const o = i * 4;
@@ -113,19 +112,17 @@ export async function loadProcessedCatSheet(src) {
     }
   }
 
-  // Clear pure background pixels
   for (let i = 0; i < totalPx; i++) {
     if (bgMask[i]) d[i * 4 + 3] = 0;
   }
 
-  // 2. Smooth 2-pixel outer edge anti-alias + magenta despill (only touching bgMask!)
+  // 2. Smooth 2-pixel outer edge anti-alias + magenta despill
   for (let pass = 0; pass < 2; pass++) {
     const newlyCleared = [];
     for (let y = 1; y < fullH - 1; y++) {
       for (let x = 1; x < fullW - 1; x++) {
         const idx = y * fullW + x;
         if (bgMask[idx]) continue;
-        // Check 4-neighbors for background contact
         if (
           bgMask[idx - 1] || bgMask[idx + 1] ||
           bgMask[idx - fullW] || bgMask[idx + fullW]
@@ -139,7 +136,6 @@ export async function loadProcessedCatSheet(src) {
             const newA = Math.round(d[o + 3] * (1 - t * (pass === 0 ? 0.88 : 0.55)));
             d[o + 3] = newA;
             if (newA < 28) newlyCleared.push(idx);
-            // Despill leaked magenta into warm outline/fur color
             const cap = g + 16;
             const s = Math.min(1, t * 1.1);
             d[o] = Math.round(r * (1 - s) + Math.min(r, cap) * s);
@@ -152,8 +148,10 @@ export async function loadProcessedCatSheet(src) {
   }
 
   wctx.putImageData(imgData, 0, 0);
+  return { work, wctx, fullW, fullH };
+}
 
-  // 3. Slice 4x2 grid and find tight bounding box for each of the 8 frames
+function sliceGridCells(work, wctx, fullW, fullH, maxDim) {
   const cols = 4;
   const rows = 2;
   const cellW = Math.floor(fullW / cols);
@@ -193,8 +191,7 @@ export async function loadProcessedCatSheet(src) {
       const bw = maxX - minX + 1;
       const bh = maxY - minY + 1;
 
-      const maxDim = 276;
-      const ratio = Math.min(1, maxDim / Math.max(bw, bh));
+      const ratio = maxDim > 0 ? Math.min(1, maxDim / Math.max(bw, bh)) : 1;
       const tw = Math.max(1, Math.round(bw * ratio));
       const th = Math.max(1, Math.round(bh * ratio));
 
@@ -215,20 +212,37 @@ export async function loadProcessedCatSheet(src) {
       });
     }
   }
+  return frames;
+}
 
-  // Normalize heights against frame 0 so standing/crouching/dangling stay naturally proportioned
+// Extract 8 clean transparent frames (4 cols x 2 rows) from a magenta chroma-key JPEG
+export async function loadProcessedCatSheet(src, heightClamp = [0.75, 1.42]) {
+  const { work, wctx, fullW, fullH } = await chromaKeySheetToWorkCanvas(src);
+  const frames = sliceGridCells(work, wctx, fullW, fullH, 276);
+
   const refHeight = frames[0].rawH || 220;
   frames.forEach(f => {
-    f.heightRatio = Math.max(0.75, Math.min(1.42, f.rawH / refHeight));
+    f.heightRatio = Math.max(heightClamp[0], Math.min(heightClamp[1], f.rawH / refHeight));
     f.aspect = f.w / Math.max(1, f.h);
   });
 
   return frames;
 }
 
+// Extract 8 body-part frames at unified scale (ratio = 1, no per-cell downscale!)
+// Cell order: 0=headOpen, 1=headClosed, 2=torso, 3=tail, 4=frontLeg, 5=hindLeg, 6=nearWing, 7=farWing
+export async function loadPartsSheet(src) {
+  const { work, wctx, fullW, fullH } = await chromaKeySheetToWorkCanvas(src);
+  return sliceGridCells(work, wctx, fullW, fullH, 0);
+}
+
 export async function loadAllGameAssets(catalog, onProgress) {
   let done = 0;
-  const total = catalog.length + 1;
+  let total = 1 + catalog.length;
+  for (const def of catalog) {
+    if (def.walkSheet) total++;
+    if (def.partsSheet) total++;
+  }
   const report = () => {
     done++;
     if (onProgress) onProgress(done / total, done, total);
@@ -239,12 +253,23 @@ export async function loadAllGameAssets(catalog, onProgress) {
 
   const sheets = {};
   const walkSheets = {};
+  const partsSheets = {};
+
   await Promise.all(
     catalog.map(async def => {
       sheets[def.id] = await loadProcessedCatSheet(def.sheet);
       report();
+
+      if (def.walkSheet) {
+        walkSheets[def.id] = await loadProcessedCatSheet(def.walkSheet, [0.85, 1.15]);
+        report();
+      }
+      if (def.partsSheet) {
+        partsSheets[def.id] = await loadPartsSheet(def.partsSheet);
+        report();
+      }
     })
   );
 
-  return { meadowImg, sheets, walkSheets };
+  return { meadowImg, sheets, walkSheets, partsSheets };
 }
