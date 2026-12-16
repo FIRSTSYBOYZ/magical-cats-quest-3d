@@ -1,36 +1,35 @@
-import * as THREE from 'three';
 import { CAT_CATALOG, CHURU_FLAVORS } from './catCatalog.js';
-import { createToonGradient, buildCatModel3D } from './catModel3D.js';
-import {
-  getTerrainHeight,
-  buildMeadowWorld,
-  buildMouse3D,
-  buildShadowSlime3D,
-  buildStormCloud3D,
-  buildStarOrb3D,
-  buildQuestRing3D
-} from './world3D.js';
+import { loadAllGameAssets } from './spriteProcessor.js';
 import { SoundEngine } from './audio.js';
 
-const STORAGE_KEY = 'magical_cats_3d_quest_highscore';
+const STORAGE_KEY = 'magical_cats_25d_quest_highscore';
 const ROUND_TIME = 90.0;
-const BOUNDS_X = 7.4;
-const BOUNDS_Z_MIN = -3.8;
-const BOUNDS_Z_MAX = 4.6;
+const W = 1280;
+const H = 720;
+const GROUND_TOP = 358;
+const GROUND_BOT = 656;
+const MARGIN_X = 76;
 
-function lerpAngle(current, target, t) {
-  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
-  if (diff < -Math.PI) diff += Math.PI * 2;
-  return current + diff * t;
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+// Perspective 2.5D depth scaling: smaller near distant hill crest, larger in lush foreground!
+function getDepthT(y) {
+  return clamp((y - GROUND_TOP) / (GROUND_BOT - GROUND_TOP), 0, 1);
+}
+function getDepthScale(y) {
+  return 0.68 + getDepthT(y) * 0.42;
 }
 
-export function bootGame() {
+export async function bootGame() {
   const stage = document.getElementById('stageWrapper');
-  const glContainer = document.getElementById('glHost');
-  const overlayCanvas = document.getElementById('uiOverlay');
-  const octx = overlayCanvas.getContext('2d');
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
 
   // UI DOM
+  const loadingOverlay = document.getElementById('loadingOverlay');
+  const loadingBarFill = document.getElementById('loadingBarFill');
+  const loadingText = document.getElementById('loadingText');
   const startOverlay = document.getElementById('startOverlay');
   const endOverlay = document.getElementById('endOverlay');
   const startGameBtn = document.getElementById('startGameBtn');
@@ -74,70 +73,89 @@ export function bootGame() {
 
   const sound = new SoundEngine();
 
-  // --- THREE.JS SCENE SETUP ---
-  const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0xd8f0fa, 22, 68);
+  // --- LOAD & CHROMA-KEY ALL 16 ANIME SPRITE SHEETS + WATERCOLOR MEADOW ---
+  const { meadowImg, sheets } = await loadAllGameAssets(CAT_CATALOG, (pct, done, total) => {
+    if (loadingBarFill) loadingBarFill.style.width = `${Math.round(pct * 100)}%`;
+    if (loadingText) loadingText.textContent = `กำลังปลุกน้องแมว 2.5D ทั้ง 16 ตัว... (${done}/${total})`;
+  });
+  if (loadingOverlay) {
+    loadingOverlay.classList.add('hidden');
+    loadingOverlay.style.display = 'none';
+  }
+  startOverlay.classList.remove('hidden');
 
-  const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 160);
-  const baseCamPos = new THREE.Vector3(0, 4.75, 13.9);
-  camera.position.copy(baseCamPos);
-  camera.lookAt(0, 1.35, -0.8);
+  // --- AMBIENT 2.5D PARALLAX PROPS ---
+  const skyClouds = Array.from({ length: 6 }, (_, i) => ({
+    x: i * 245 + Math.random() * 60,
+    y: 54 + (i % 3) * 44 + Math.random() * 16,
+    scale: 0.72 + Math.random() * 0.55,
+    speed: 9 + Math.random() * 10,
+    alpha: 0.42 + Math.random() * 0.25
+  }));
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
-  glContainer.appendChild(renderer.domElement);
+  const pollenMotes = Array.from({ length: 34 }, () => ({
+    x: Math.random() * W,
+    y: Math.random() * H,
+    r: 1.8 + Math.random() * 3.0,
+    vx: 10 + Math.random() * 16,
+    phase: Math.random() * Math.PI * 2,
+    depth: 0.6 + Math.random() * 0.9
+  }));
 
-  const toonGradient = createToonGradient();
-  const world = buildMeadowWorld(scene, toonGradient);
+  const fgFlowers = Array.from({ length: 18 }, (_, i) => ({
+    x: (i / 18) * W + (Math.random() - 0.5) * 45,
+    y: H - 14 - Math.random() * 26,
+    h: 24 + Math.random() * 24,
+    color: ['#ffffff', '#fef08a', '#fbcfe8', '#ddd6fe', '#bae6fd'][i % 5],
+    phase: Math.random() * Math.PI * 2
+  }));
 
-  // --- 3D PARTICLE POOL ---
-  const particles3D = [];
-  const pGeoSphere = new THREE.SphereGeometry(0.08, 8, 6);
-  const pGeoRing = new THREE.TorusGeometry(0.14, 0.025, 6, 16);
+  // --- PARTICLES & FLOATING POPUPS ---
+  const particles = [];
+  const floatingTexts = [];
 
-  function spawn3DParticle(x, y, z, vx, vy, vz, color, size = 1.0, maxLife = 0.9, isRing = false) {
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9 });
-    const mesh = new THREE.Mesh(isRing ? pGeoRing : pGeoSphere, mat);
-    mesh.position.set(x, y, z);
-    mesh.scale.setScalar(size);
-    if (isRing) mesh.rotation.x = Math.PI / 2;
-    scene.add(mesh);
-    particles3D.push({ mesh, mat, vx, vy, vz, life: 0, maxLife, isRing, baseSize: size });
+  function spawnParticle(opts) {
+    if (particles.length > 260) particles.shift();
+    particles.push({
+      x: opts.x,
+      y: opts.y,
+      vx: opts.vx || 0,
+      vy: opts.vy || 0,
+      size: opts.size || 6,
+      color: opts.color || '#fde047',
+      kind: opts.kind || 'sparkle', // sparkle | petal | leaf | bubble | ring | smoke | heart | star | feather | ribbon
+      life: 0,
+      maxLife: opts.maxLife || 0.9,
+      rot: opts.rot ?? Math.random() * Math.PI * 2,
+      vrot: opts.vrot ?? (Math.random() - 0.5) * 4,
+      gravity: opts.gravity ?? 0
+    });
   }
 
-  function burstSparkles3D(x, y, z, color, count = 12, speed = 2.6) {
+  function burstSparkles(x, y, color, count = 12, kind = 'sparkle', speed = 130) {
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
-      const el = (Math.random() - 0.15) * Math.PI * 0.6;
-      const sp = (0.4 + Math.random() * 0.8) * speed;
-      spawn3DParticle(
-        x + (Math.random() - 0.5) * 0.3,
-        y + (Math.random() - 0.5) * 0.3,
-        z + (Math.random() - 0.5) * 0.3,
-        Math.cos(a) * Math.cos(el) * sp,
-        Math.sin(el) * sp + 1.2,
-        Math.sin(a) * Math.cos(el) * sp,
+      const sp = (0.35 + Math.random() * 0.75) * speed;
+      spawnParticle({
+        x: x + (Math.random() - 0.5) * 14,
+        y: y + (Math.random() - 0.5) * 14,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 35,
+        size: 5 + Math.random() * 5,
         color,
-        0.55 + Math.random() * 0.7,
-        0.65 + Math.random() * 0.6
-      );
+        kind,
+        maxLife: 0.65 + Math.random() * 0.45,
+        gravity: kind === 'petal' || kind === 'leaf' ? 45 : 70
+      });
     }
   }
 
-  // --- 2D FLOATING OVERLAY POPUPS (Score, Hearts, Churu Tube) ---
-  const floatingTexts = [];
-  function addFloatingText(worldPos, text, color = '#d97706', scale = 1.0) {
+  function addFloatingText(x, y, text, color = '#d97706', scale = 1.0) {
     if (floatingTexts.length >= 9) floatingTexts.shift();
-    const pos = worldPos.clone();
-    pos.x += (Math.random() - 0.5) * 0.65;
-    pos.y += (floatingTexts.length % 3) * 0.28;
     floatingTexts.push({
-      pos,
-      vy: 1.55,
+      x: x + (Math.random() - 0.5) * 34,
+      y: Math.max(76, y - (floatingTexts.length % 3) * 18),
+      vy: -56,
       text,
       color,
       life: 0,
@@ -146,67 +164,48 @@ export function bootGame() {
     });
   }
 
-  function projectToOverlay(worldPos) {
-    const v = worldPos.clone().project(camera);
-    return {
-      x: (v.x * 0.5 + 0.5) * overlayCanvas.width,
-      y: (-v.y * 0.5 + 0.5) * overlayCanvas.height,
-      visible: v.z < 1
-    };
-  }
-
-  // --- BUILD ALL 12 ARTICULATED 3D CATS ---
-  const cats = CAT_CATALOG.map((def, idx) => {
-    const rig = buildCatModel3D(def, toonGradient);
-    const [hx, hz] = def.home;
-    const hy = getTerrainHeight(hx, hz);
-    rig.root.position.set(hx, hy, hz);
-    const initYaw = idx % 2 === 0 ? 0.45 : -0.45;
-    rig.root.rotation.y = initYaw;
-    scene.add(rig.root);
-
-    return {
-      def,
-      rig,
-      x: hx,
-      z: hz,
-      altitude: 0,
-      vz: 0,
-      yaw: initYaw,
-      targetYaw: initYaw,
-      targetX: hx,
-      targetZ: hz,
-      targetAlt: 0,
-      state: 'idle', // idle, walk, chase, fly, pounce, cast, eat, lick, dance, picked, falling, land
-      stateTimer: 1.5 + idx * 0.35,
-      idleTime: Math.random() * 4,
-      actionTimer: 0,
-      actionFired: false,
-      walkPhase: Math.random() * Math.PI * 2,
-      breathPhase: Math.random() * Math.PI * 2,
-      // Blinking & ear twitch
-      blinkTimer: 1.4 + Math.random() * 3.0,
-      blinkValue: 0,
-      earTwitchTimer: 2.0 + Math.random() * 4.0,
-      earTwitchVal: 0,
-      // 4-phase Dragon Flight
-      flightStage: 'takeoff',
-      flightCycle: 0,
-      flapCount: 0,
-      glideTimer: 0,
-      // Picked-up pendulum
-      pendulumRoll: 0,
-      pendulumVel: 0,
-      // Targets & buffs
-      chaseTargetId: null,
-      spellTarget: null,
-      buffType: null,
-      buffTimer: 0,
-      lickCooldown: 0,
-      pointsEarned: 0,
-      hearts: 1
-    };
-  });
+  // --- CREATE ALL 16 MAGICAL 2.5D CATS ---
+  const cats = CAT_CATALOG.map((def, idx) => ({
+    def,
+    frames: sheets[def.id],
+    x: def.home[0] * W,
+    y: def.home[1] * H,
+    altitude: 0,
+    vz: 0,
+    dir: idx % 2 === 0 ? 1 : -1, // 1 = facing right (native sprite), -1 = facing left
+    targetDir: idx % 2 === 0 ? 1 : -1,
+    turnTimer: 0, // >0 while performing non-paper-fold 2.5D arc-hop pivot!
+    turnHalfFlipped: false,
+    targetX: def.home[0] * W,
+    targetY: def.home[1] * H,
+    targetAlt: 0,
+    state: 'idle', // idle | walk | chase | fly | pounce | cast | eat | lick | dance | picked | falling
+    stateTimer: 1.2 + (idx % 6) * 0.45,
+    idleTime: Math.random() * 5,
+    actionTimer: 0,
+    actionFired: false,
+    walkPhase: Math.random() * Math.PI * 2,
+    breathPhase: Math.random() * Math.PI * 2,
+    // Blink & cute head/ear micro-life
+    blinkTimer: 1.6 + Math.random() * 3.2,
+    blinkProg: 0,
+    // 4-phase Dragon Flight
+    flightStage: 'takeoff', // takeoff | flap | glide | flare
+    flightCycle: 0,
+    flapCount: 0,
+    glideTimer: 0,
+    // Picked-up pendulum physics
+    pendulumAngle: 0,
+    pendulumVel: 0,
+    // Targets & buffs
+    chaseTargetId: null,
+    spellTarget: null,
+    buffType: null,
+    buffTimer: 0,
+    lickCooldown: 0,
+    pointsEarned: 0,
+    hearts: 1
+  }));
 
   // --- GAME STATE ---
   let mode = 'title'; // title | playing | ended | sandbox
@@ -225,15 +224,11 @@ export function bootGame() {
   let churuMode = false;
   let churuFlavor = 'tuna';
   let isSqueezingChuru = false;
-  let pointerScreenX = 640, pointerScreenY = 360;
-  const churuWorldPos = new THREE.Vector3(0, 0.8, 1.5);
-
-  let mouseNormX = 0, mouseNormY = 0;
-  let camYawOffset = 0;
-  let isOrbiting = false;
+  let pointerX = W / 2, pointerY = H / 2;
+  let panX = 0, panY = 0;
   let hoveredCat = null;
   let draggedCat = null;
-  let dragStartScreen = { x: 0, y: 0 };
+  let dragStart = { x: 0, y: 0 };
   let dragMoved = false;
   let lastDragX = 0;
   let toastTimer = null;
@@ -246,15 +241,9 @@ export function bootGame() {
   const magicBolts = [];
   let nextId = 1;
 
-  let questSpawnTimer = 1.6, orbSpawnTimer = 2.0, mouseSpawnTimer = 2.2, slimeSpawnTimer = 5.5, cloudSpawnTimer = 11.0;
+  let questSpawnTimer = 1.6, orbSpawnTimer = 2.0, mouseSpawnTimer = 2.4, slimeSpawnTimer = 5.5, cloudSpawnTimer = 11.0;
 
   highScoreLabel.textContent = `🏆 คะแนนสูงสุด: ${highScore.toLocaleString()}`;
-
-  // Raycaster & Drag Planes
-  const raycaster = new THREE.Raycaster();
-  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  const dragVerticalPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-  const hitPoint = new THREE.Vector3();
 
   function showToast(color, title, subtitle) {
     toastDot.style.background = color;
@@ -288,17 +277,17 @@ export function bootGame() {
   });
 
   // --- SCORING & HUD ---
-  function addScore(basePoints, worldPos, color, cat, prefix = '') {
+  function addScore(basePoints, x, y, color, cat, prefix = '') {
     if (cat) {
       cat.pointsEarned += basePoints;
       if (cat.pointsEarned >= cat.hearts * 320 && cat.hearts < 5) {
         cat.hearts++;
-        addFloatingText(new THREE.Vector3(cat.x, getTerrainHeight(cat.x, cat.z) + 1.5, cat.z), `❤️ Lv.${cat.hearts}!`, '#ec4899', 1.1);
-        burstSparkles3D(cat.x, getTerrainHeight(cat.x, cat.z) + 0.9, cat.z, 0xf472b6, 12, 2.5);
+        addFloatingText(cat.x, cat.y - cat.altitude - 98, `❤️ Lv.${cat.hearts}!`, '#ec4899', 1.1);
+        burstSparkles(cat.x, cat.y - cat.altitude - 50, '#f472b6', 10, 'heart', 110);
       }
     }
     if (mode !== 'playing') {
-      if (prefix) addFloatingText(worldPos, prefix.trim(), color, 0.95);
+      if (prefix) addFloatingText(x, y, prefix.trim(), color, 0.95);
       return;
     }
     combo = Math.min(12, combo + 1);
@@ -309,7 +298,7 @@ export function bootGame() {
     score += pts;
     if (cat) cat.pointsEarned += (pts - basePoints);
     if (feverActiveTimer <= 0) feverCharge = Math.min(100, feverCharge + (basePoints >= 150 ? 20 : 10));
-    addFloatingText(worldPos, `${prefix}+${pts}`, color, basePoints >= 150 ? 1.18 : 1.0);
+    addFloatingText(x, y, `${prefix}+${pts}`, color, basePoints >= 150 ? 1.12 : 0.98);
     updateHud();
   }
 
@@ -345,10 +334,12 @@ export function bootGame() {
 
   // --- WORLD ENTITY SPAWNERS ---
   function clearDynamicEntities() {
-    [questRings, starOrbs, mice, shadowSlimes, stormClouds, magicBolts].forEach(arr => {
-      arr.forEach(item => scene.remove(item.mesh || item.root));
-      arr.length = 0;
-    });
+    questRings.length = 0;
+    starOrbs.length = 0;
+    mice.length = 0;
+    shadowSlimes.length = 0;
+    stormClouds.length = 0;
+    magicBolts.length = 0;
   }
 
   function spawnQuestRing() {
@@ -357,41 +348,37 @@ export function bootGame() {
     const pool = cats.filter(c => !activeIds.has(c.def.id));
     if (!pool.length) return;
     const targetCat = pool[Math.floor(Math.random() * pool.length)];
-    const x = (Math.random() - 0.5) * 10.5;
-    const z = -2.2 + Math.random() * 5.6;
-    const y = getTerrainHeight(x, z);
-    const obj = buildQuestRing3D(targetCat.def.accent);
-    obj.root.position.set(x, y, z);
-    scene.add(obj.root);
-    questRings.push({ id: nextId++, catId: targetCat.def.id, catDef: targetCat.def, x, y, z, ...obj, life: 0, maxLife: 20.0 });
-    burstSparkles3D(x, y + 0.5, z, targetCat.def.accent, 10, 2.2);
+    const x = 180 + Math.random() * (W - 360);
+    const y = GROUND_TOP + 55 + Math.random() * (GROUND_BOT - GROUND_TOP - 110);
+    questRings.push({ id: nextId++, catId: targetCat.def.id, catDef: targetCat.def, x, y, life: 0, maxLife: 20.0 });
+    burstSparkles(x, y, targetCat.def.accent, 10, 'sparkle', 95);
   }
 
   function spawnStarOrb(golden = false) {
     if (starOrbs.length >= 7) return;
-    const x = (Math.random() - 0.5) * 12.0;
-    const z = -2.8 + Math.random() * 6.5;
-    const targetY = getTerrainHeight(x, z) + 0.42;
-    const isGold = golden || Math.random() < 0.28;
-    const obj = buildStarOrb3D(isGold);
-    obj.root.position.set(x, targetY + 4.5, z);
-    scene.add(obj.root);
-    starOrbs.push({ id: nextId++, x, y: targetY + 4.5, z, targetY, landed: false, golden: isGold, ...obj, life: 0, maxLife: 14.0 });
+    const x = 140 + Math.random() * (W - 280);
+    const targetY = GROUND_TOP + 40 + Math.random() * (GROUND_BOT - GROUND_TOP - 80);
+    const isGold = golden || Math.random() < 0.3;
+    starOrbs.push({ id: nextId++, x, y: -40, targetY, landed: false, golden: isGold, life: 0, maxLife: 14.0 });
   }
 
   function spawnMouse(golden = false) {
     if (mice.length >= 3) return;
     const fromLeft = Math.random() > 0.5;
-    const x = fromLeft ? -7.2 : 7.2;
-    const z = -2.2 + Math.random() * 5.8;
+    const x = fromLeft ? 40 : W - 40;
+    const y = GROUND_TOP + 65 + Math.random() * (GROUND_BOT - GROUND_TOP - 110);
     const isGold = golden || Math.random() < 0.28;
-    const obj = buildMouse3D(isGold, toonGradient);
-    obj.root.position.set(x, getTerrainHeight(x, z), z);
-    scene.add(obj.root);
     mice.push({
-      id: nextId++, x, z, tx: (Math.random() - 0.5) * 10, tz: -2.2 + Math.random() * 5.8,
-      yaw: fromLeft ? Math.PI / 2 : -Math.PI / 2, golden: isGold,
-      speed: isGold ? 3.2 : 2.3, phase: Math.random() * 6, ...obj, life: 0, maxLife: 19.0
+      id: nextId++,
+      x, y,
+      tx: 160 + Math.random() * (W - 320),
+      ty: GROUND_TOP + 65 + Math.random() * (GROUND_BOT - GROUND_TOP - 110),
+      dir: fromLeft ? 1 : -1,
+      golden: isGold,
+      speed: isGold ? 215 : 160,
+      phase: Math.random() * 6,
+      life: 0,
+      maxLife: 19.0
     });
     sound.playSqueak();
   }
@@ -399,104 +386,46 @@ export function bootGame() {
   function spawnShadowSlime() {
     if (shadowSlimes.length >= 2) return;
     const fromLeft = Math.random() > 0.5;
-    const x = fromLeft ? -7.0 : 7.0;
-    const z = -2.0 + Math.random() * 5.2;
-    const obj = buildShadowSlime3D(toonGradient);
-    obj.root.position.set(x, getTerrainHeight(x, z), z);
-    scene.add(obj.root);
+    const x = fromLeft ? 50 : W - 50;
+    const y = GROUND_TOP + 75 + Math.random() * (GROUND_BOT - GROUND_TOP - 130);
     shadowSlimes.push({
-      id: nextId++, x, z, tx: (Math.random() - 0.5) * 9, tz: -2.0 + Math.random() * 5.2,
-      hp: 2, maxHp: 2, hitFlash: 0, hopPhase: Math.random() * 6, ...obj, life: 0, maxLife: 24.0
+      id: nextId++,
+      x, y,
+      tx: 190 + Math.random() * (W - 380),
+      ty: GROUND_TOP + 75 + Math.random() * (GROUND_BOT - GROUND_TOP - 130),
+      hp: 2, maxHp: 2, hitFlash: 0, hopPhase: Math.random() * 6,
+      life: 0, maxLife: 24.0
     });
-    showToast('#7c3aed', '👾 สไลม์เงามืด 3D บุกทุ่งหญ้า!', 'คลิกที่สไลม์ให้น้องแมวยิงเวทมนตร์ใส่!');
+    showToast('#7c3aed', '👾 สไลม์เงามืดบุกทุ่งหญ้า!', 'คลิกที่สไลม์ให้น้องแมวยิงเวทมนตร์ใส่!');
   }
 
   function spawnStormCloud() {
     if (stormClouds.length >= 2) return;
     const fromLeft = Math.random() > 0.5;
-    const x = fromLeft ? -8.5 : 8.5;
-    const y = 3.6 + Math.random() * 1.4;
-    const z = -2.0 + Math.random() * 3.5;
-    const root = buildStormCloud3D(toonGradient);
-    root.position.set(x, y, z);
-    scene.add(root);
-    stormClouds.push({ id: nextId++, x, y, z, vx: (fromLeft ? 1 : -1) * 1.05, root, life: 0, maxLife: 20.0 });
-    showToast('#6d28d9', '⛈️ เมฆฝนป่วนลอยมาบนฟ้า!', 'กด 🐉 บินโฉบ หรืออุ้มแมวขึ้นไปชนได้เลย!');
-  }
-
-  function fireMagicBolt(cat, targetObj, targetKind) {
-    const start = new THREE.Vector3(cat.x, getTerrainHeight(cat.x, cat.z) + cat.altitude + 0.85, cat.z);
-    const mat = new THREE.MeshBasicMaterial({ color: cat.def.accent });
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), mat);
-    mesh.position.copy(start);
-    scene.add(mesh);
-    magicBolts.push({
-      mesh, cat, targetId: targetObj.id, targetKind,
-      dmg: cat.buffType === 'magic' ? 2 : 1,
-      speed: 12.5, life: 0, maxLife: 2.2
+    stormClouds.push({
+      id: nextId++,
+      x: fromLeft ? -70 : W + 70,
+      y: 120 + Math.random() * 110,
+      vx: (fromLeft ? 1 : -1) * 72,
+      life: 0,
+      maxLife: 20.0
     });
+    showToast('#6d28d9', '⛈️ เมฆฝนป่วนลอยมาบนฟ้า!', 'กด 🐉 บินโฉบ หรืออุ้มน้องแมวขึ้นไปชนได้เลย!');
   }
 
-  function completeQuestRing(idx, cat) {
-    const q = questRings[idx];
-    scene.remove(q.root);
-    questRings.splice(idx, 1);
-    defeatedCount++;
-    screenShake = 0.25;
-    cat.x = q.x; cat.z = q.z; cat.altitude = 0;
-    startCatCast(cat, false, null);
-    sound.playFanfare(combo + 1);
-    addScore(150, new THREE.Vector3(q.x, q.y + 1.3, q.z), cat.def.accentHex, cat, `${cat.def.icon} เควสสำเร็จ! `);
-    showToast(cat.def.accentHex, `${cat.def.icon} ${cat.def.name} ร่ายเวทสำเร็จ!`, 'รับโบนัสคอมโบและดาวทอง!');
-    spawnStarOrb(true);
-  }
-
-  function clearStormCloud(idx, cat) {
-    const cl = stormClouds[idx];
-    scene.remove(cl.root);
-    stormClouds.splice(idx, 1);
-    defeatedCount++;
-    screenShake = 0.30;
-    burstSparkles3D(cl.x, cl.y, cl.z, 0xfde047, 22, 3.8);
-    burstSparkles3D(cl.x, cl.y, cl.z, 0xf472b6, 14, 3.2);
-    sound.playFanfare(combo + 2);
-    addScore(200, new THREE.Vector3(cl.x, cl.y + 0.6, cl.z), '#059669', cat, '🌈 ปัดเมฆ! ');
-    showToast('#10b981', '🌈 เปลี่ยนเมฆฝนเป็นสายรุ้งสำเร็จ!', '+200 คะแนนและดาวโบนัส!');
-    spawnStarOrb(true);
-  }
-
-  function activateFever() {
-    if (mode !== 'playing' || feverCharge < 100 || feverActiveTimer > 0) return;
-    feverCharge = 0;
-    feverActiveTimer = 10.0;
-    screenShake = 0.4;
-    sound.playFanfare(6);
-    showToast('#f59e0b', '🌈 RAINBOW FEVER TIME! (คะแนน x2 นาน 10 วิ!)', 'แมวทั้ง 12 ตัวปลดปล่อยเวทมนตร์รวมพลัง!');
-
-    for (let i = shadowSlimes.length - 1; i >= 0; i--) {
-      const sl = shadowSlimes[i];
-      burstSparkles3D(sl.x, getTerrainHeight(sl.x, sl.z) + 0.5, sl.z, 0xfde047, 18, 3.5);
-      addScore(160, new THREE.Vector3(sl.x, 1.2, sl.z), '#8b5cf6', cats[1], '🌈 ');
-      scene.remove(sl.root);
-      shadowSlimes.splice(i, 1);
-      defeatedCount++;
+  // --- CAT ACTIONS ---
+  function setCatTargetDir(cat, newDir) {
+    if (newDir !== 0 && newDir !== cat.targetDir) {
+      cat.targetDir = newDir;
+      if (cat.turnTimer <= 0 && cat.dir !== newDir) {
+        cat.turnTimer = 0.16;
+        cat.turnHalfFlipped = false;
+      }
     }
-    for (let i = stormClouds.length - 1; i >= 0; i--) clearStormCloud(i, cats[3]);
-    for (let i = starOrbs.length - 1; i >= 0; i--) {
-      const o = starOrbs[i];
-      burstSparkles3D(o.x, o.y, o.z, 0xfef08a, 10, 2.5);
-      addScore(o.golden ? 100 : 50, new THREE.Vector3(o.x, o.y + 0.4, o.z), '#d97706', null, '⭐ ');
-      scene.remove(o.root);
-      starOrbs.splice(i, 1);
-    }
-    cats.forEach((c, idx) => setTimeout(() => startCatCast(c, false, null), idx * 55));
-    for (let k = 0; k < 5; k++) spawnStarOrb(true);
-    updateHud();
   }
 
-  // --- CAT ACTION STARTERS ---
-  function startDragonFlight(cat, destX, destZ) {
-    if (!cat.def.canFly || cat.state === 'picked') return;
+  function startDragonFlight(cat, destX = null, destY = null) {
+    if (!cat.def.canFly) return;
     cat.state = 'fly';
     cat.flightStage = 'takeoff';
     cat.actionTimer = 0;
@@ -504,18 +433,30 @@ export function bootGame() {
     cat.flapCount = 0;
     cat.glideTimer = 0;
     cat.vz = 0;
-    cat.targetX = destX ?? (Math.random() - 0.5) * 12.5;
-    cat.targetZ = destZ ?? (-2.6 + Math.random() * 6.0);
-    cat.targetAlt = 2.4 + Math.random() * 1.4;
-    cat.targetYaw = Math.atan2(cat.targetX - cat.x, cat.targetZ - cat.z);
+    cat.targetX = destX ?? (150 + Math.random() * (W - 300));
+    cat.targetY = destY ?? (GROUND_TOP + 50 + Math.random() * (GROUND_BOT - GROUND_TOP - 110));
+    cat.targetAlt = 150 + Math.random() * 120;
+    setCatTargetDir(cat, cat.targetX >= cat.x ? 1 : -1);
+  }
+
+  function startCatCast(cat, manual = false, targetInfo = null) {
+    cat.state = 'cast';
+    cat.actionTimer = 0;
+    cat.actionFired = false;
+    cat.spellTarget = targetInfo;
+    if (targetInfo && targetInfo.obj) {
+      setCatTargetDir(cat, targetInfo.obj.x >= cat.x ? 1 : -1);
+    }
+    if (manual) {
+      sound.playMeow(cat.def.note);
+      showToast(cat.def.accent, `${cat.def.icon} ${cat.def.name}`, `ใช้พลัง: ${cat.def.power}`);
+    }
   }
 
   function startCatChaseMouse(cat, mouse) {
-    if (cat.state === 'picked') return;
     cat.state = 'chase';
     cat.chaseTargetId = mouse.id;
-    cat.actionTimer = 0;
-    cat.targetYaw = Math.atan2(mouse.x - cat.x, mouse.z - cat.z);
+    setCatTargetDir(cat, mouse.x >= cat.x ? 1 : -1);
   }
 
   function startCatPounce(cat, mouse) {
@@ -523,583 +464,318 @@ export function bootGame() {
     cat.actionTimer = 0;
     cat.actionFired = false;
     cat.chaseTargetId = mouse.id;
-    cat.targetYaw = Math.atan2(mouse.x - cat.x, mouse.z - cat.z);
+    setCatTargetDir(cat, mouse.x >= cat.x ? 1 : -1);
+    sound.playMeow(cat.def.note * 1.15);
   }
 
-  function startCatEat(cat, wasGolden) {
+  function startCatEat(cat, isGold) {
     cat.state = 'eat';
     cat.actionTimer = 0;
-    cat.altitude = 0;
-    cat.vz = 0;
-    burstSparkles3D(cat.x, getTerrainHeight(cat.x, cat.z) + 0.8, cat.z, 0xf472b6, wasGolden ? 14 : 8, 2.2);
-    sound.playChime(cat.def.note, 0.08, 0);
-    sound.playChime(cat.def.note * 1.5, 0.08, 0.1);
+    sound.playPurrPop(cat.def.note);
+    burstSparkles(cat.x, cat.y - 46, isGold ? '#facc15' : '#f472b6', 14, 'heart', 120);
   }
 
   function startCatDance(cat) {
-    if (cat.state === 'picked') return;
     cat.state = 'dance';
     cat.actionTimer = 0;
+    burstSparkles(cat.x, cat.y - 54, cat.def.accent, 10, 'star', 110);
   }
 
-  function startCatCast(cat, showBanner = false, explicitTarget = null) {
-    if (cat.state === 'picked') return;
-    cat.state = 'cast';
-    cat.actionTimer = 0;
-    cat.actionFired = false;
-    cat.spellTarget = explicitTarget;
-    cat.altitude = 0;
-    cat.vz = 0;
-    if (explicitTarget) {
-      cat.targetYaw = Math.atan2(explicitTarget.obj.x - cat.x, explicitTarget.obj.z - cat.z);
-    }
-    const gy = getTerrainHeight(cat.x, cat.z);
-    spawn3DParticle(cat.x, gy + 0.08, cat.z, 0, 0.12, 0, cat.def.accent, 3.6, 1.35, true);
-    if (showBanner) showToast(cat.def.accentHex, `${cat.def.icon} ${cat.def.name} ใช้พลังวิเศษ!`, cat.def.power);
-  }
-
-  // --- 3D SKELETAL ANIMATION & DRAGON FLIGHT KINEMATICS ---
-  function applyCatSkeletonPose(cat, dt) {
-    const r = cat.rig;
-    const def = cat.def;
-    const isMoving = cat.state === 'walk' || cat.state === 'chase';
-    const isSprint = cat.state === 'chase';
-
-    // 1. Blinking 3D Eyelids & Twitching Ears
-    cat.blinkTimer -= dt;
-    if (cat.blinkTimer <= 0) {
-      cat.blinkValue = 1.0;
-      cat.blinkTimer = Math.random() < 0.22 ? 0.30 : (2.2 + Math.random() * 3.2);
-    } else if (cat.blinkValue > 0) {
-      cat.blinkValue = Math.max(0, cat.blinkValue - dt * 7.5);
-    }
-    const forceHappyClose = cat.state === 'lick' || cat.state === 'eat' || (cat.state === 'idle' && def.idleKind === 'sunGroom');
-    const lidScaleY = forceHappyClose ? 1.0 : Math.max(0.01, cat.blinkValue);
-    r.eyelids.forEach(lid => { lid.scale.y = lidScaleY; });
-
-    cat.earTwitchTimer -= dt;
-    if (cat.earTwitchTimer <= 0) {
-      cat.earTwitchVal = 1.0;
-      cat.earTwitchTimer = 2.0 + Math.random() * 4.5;
-    } else if (cat.earTwitchVal > 0) {
-      cat.earTwitchVal = Math.max(0, cat.earTwitchVal - dt * 6.5);
-    }
-    r.ears[0].rotation.z = 0.34 + Math.sin(cat.earTwitchVal * Math.PI) * 0.28;
-    r.ears[1].rotation.z = -0.34 - Math.sin(cat.earTwitchVal * Math.PI) * 0.14;
-
-    // 2. Animated 3D Pink Licking Tongue (Churu!)
-    if (cat.state === 'lick') {
-      const lick = 0.35 + 0.65 * Math.abs(Math.sin(elapsed * 16 + cat.breathPhase));
-      r.tonguePivot.scale.set(1, 1, lick);
-      r.tonguePivot.rotation.x = 0.35 + lick * 0.35;
-    } else {
-      r.tonguePivot.scale.setScalar(0.001);
-    }
-
-    // 3. 5-Segment Travelling-Wave 3D Tail
-    const tailFreq = isSprint ? 11 : (cat.state === 'picked' ? 9 : 3.8);
-    const tailAmp = isSprint ? 0.22 : (cat.state === 'picked' ? 0.32 : 0.16);
-    r.tailSegs.forEach((seg, i) => {
-      if (i === 0) {
-        seg.rotation.x = cat.state === 'picked' ? 2.4 : (cat.state === 'pounce' ? 1.35 : 0.62);
-        seg.rotation.z = Math.sin(elapsed * tailFreq + cat.breathPhase) * tailAmp;
-      } else {
-        seg.rotation.z = Math.sin(elapsed * tailFreq - i * 0.65 + cat.breathPhase) * tailAmp * 1.15;
-        seg.rotation.x = (cat.state === 'picked' ? 0.08 : -0.14) + Math.cos(elapsed * tailFreq * 0.7 - i * 0.5) * 0.07;
-      }
+  function fireMagicBolt(cat, targetObj, targetKind) {
+    const dmg = cat.buffType === 'magic' ? 2 : 1;
+    magicBolts.push({
+      x: cat.x + cat.dir * 26,
+      y: cat.y - cat.altitude - 58,
+      targetKind,
+      targetId: targetObj.id,
+      cat,
+      dmg,
+      color: cat.def.accent,
+      speed: 520,
+      life: 0,
+      maxLife: 2.2
     });
-
-    // 4. 4 Two-Joint 3D Legs + Body Pitch/Roll/Stretch
-    let bodyY = 0.44 + cat.altitude;
-    let bodyPitchX = 0;
-    let bodyRollZ = 0;
-    let headPitchX = 0;
-    let headYawY = 0;
-    let headRollZ = 0;
-
-    if (cat.state === 'picked') {
-      // REAL 3D Dangling Picked-Up Pose!
-      bodyPitchX = -0.82; // Elongated vertical dangle!
-      bodyRollZ = cat.pendulumRoll;
-      headPitchX = 0.68; // Head looks up adorably while body dangles!
-      const kick = Math.sin(elapsed * 11 + cat.breathPhase);
-      r.legs.fl.hip.rotation.x = 0.65 + kick * 0.32;
-      r.legs.fr.hip.rotation.x = 0.65 - kick * 0.32;
-      r.legs.bl.hip.rotation.x = 0.85 - kick * 0.28;
-      r.legs.br.hip.rotation.x = 0.85 + kick * 0.28;
-      Object.values(r.legs).forEach(l => { l.knee.rotation.x = 0.25; });
-    } else if (isMoving) {
-      // TRUE 4-Legged Diagonal Quadruped Stride (Front + Hind Legs + Knees ALL Articulating!)
-      const p = cat.walkPhase;
-      const amp = isSprint ? 0.78 : 0.52;
-      const setLeg = (leg, phase) => {
-        const swing = Math.sin(phase);
-        const lift = Math.max(0, Math.cos(phase));
-        leg.hip.rotation.x = swing * amp;
-        leg.knee.rotation.x = -lift * (isSprint ? 0.82 : 0.55);
-      };
-      setLeg(r.legs.fl, p);
-      setLeg(r.legs.br, p + 0.18);
-      setLeg(r.legs.fr, p + Math.PI);
-      setLeg(r.legs.bl, p + Math.PI + 0.18);
-
-      bodyY += Math.abs(Math.sin(p)) * (isSprint ? 0.14 : 0.06);
-      bodyPitchX = isSprint ? 0.14 + Math.sin(p * 2) * 0.08 : Math.sin(p * 2) * 0.03;
-      bodyRollZ = Math.sin(p) * 0.05;
-    } else if (cat.state === 'cast') {
-      if (cat.actionTimer < 0.34) {
-        // Crouch charge!
-        bodyY -= 0.11;
-        bodyPitchX = 0.18;
-        headPitchX = -0.25;
-        Object.values(r.legs).forEach(l => { l.hip.rotation.x = -0.35; l.knee.rotation.x = 0.75; });
-      } else {
-        // Rearing up on hind legs casting magic!
-        bodyY += 0.22;
-        bodyPitchX = -0.72;
-        headPitchX = 0.45;
-        const wave = Math.sin(cat.actionTimer * 14) * 0.35;
-        r.legs.fl.hip.rotation.x = -0.85 + wave;
-        r.legs.fr.hip.rotation.x = -0.85 - wave;
-        r.legs.fl.knee.rotation.x = -0.45;
-        r.legs.fr.knee.rotation.x = -0.45;
-        r.legs.bl.hip.rotation.x = 0.65;
-        r.legs.br.hip.rotation.x = 0.65;
-        r.legs.bl.knee.rotation.x = 0.15;
-        r.legs.br.knee.rotation.x = 0.15;
-      }
-    } else if (cat.state === 'pounce') {
-      if (cat.actionTimer < 0.28) {
-        bodyY -= 0.14;
-        bodyPitchX = 0.26;
-        bodyRollZ = Math.sin(cat.actionTimer * 44) * 0.12; // Cute butt-wiggle before pounce!
-        Object.values(r.legs).forEach(l => { l.hip.rotation.x = -0.45; l.knee.rotation.x = 0.85; });
-      } else {
-        bodyPitchX = -0.25;
-        r.legs.fl.hip.rotation.x = -0.8; r.legs.fr.hip.rotation.x = -0.8;
-        r.legs.bl.hip.rotation.x = 0.75; r.legs.br.hip.rotation.x = 0.75;
-        Object.values(r.legs).forEach(l => { l.knee.rotation.x = -0.2; });
-      }
-    } else if (cat.state === 'eat' || cat.state === 'lick') {
-      const bob = Math.sin(elapsed * 16 + cat.breathPhase);
-      bodyY -= 0.04;
-      headPitchX = (cat.state === 'lick' ? -0.32 : 0.32) + bob * 0.14;
-      r.legs.fl.hip.rotation.x = -0.15; r.legs.fr.hip.rotation.x = -0.15;
-      r.legs.bl.hip.rotation.x = 0.25; r.legs.br.hip.rotation.x = 0.25;
-      Object.values(r.legs).forEach(l => { l.knee.rotation.x = 0.1; });
-    } else if (cat.state === 'dance') {
-      const hop = Math.abs(Math.sin(cat.actionTimer * 9.5));
-      bodyY += hop * 0.55;
-      bodyPitchX = -0.48;
-      bodyRollZ = Math.sin(cat.actionTimer * 9.5) * 0.22;
-      r.legs.fl.hip.rotation.x = -0.9; r.legs.fr.hip.rotation.x = -0.9;
-      r.legs.bl.hip.rotation.x = 0.45; r.legs.br.hip.rotation.x = 0.45;
-    } else if (cat.state === 'fly') {
-      // Aerodynamic tucked-paws dragon flight posture!
-      bodyPitchX = cat.flightStage === 'takeoff' ? -0.35
-        : cat.flightStage === 'flare' ? -0.42
-        : cat.flightStage === 'glide' ? 0.14
-        : THREE.MathUtils.clamp(-cat.vz * 0.08, -0.3, 0.25);
-      bodyRollZ = cat.flightStage === 'glide' ? Math.sin(elapsed * 2.5 + cat.breathPhase) * 0.26 : 0;
-      r.legs.fl.hip.rotation.x = 0.55; r.legs.fr.hip.rotation.x = 0.55;
-      r.legs.bl.hip.rotation.x = 0.72; r.legs.br.hip.rotation.x = 0.72;
-      Object.values(r.legs).forEach(l => { l.knee.rotation.x = -0.65; });
-    } else {
-      // IDLE: 12 Completely Unique Signature Idle Animations!
-      const t = cat.idleTime;
-      Object.values(r.legs).forEach(l => { l.hip.rotation.x = 0; l.knee.rotation.x = 0; });
-      bodyY += Math.sin(cat.breathPhase) * 0.018;
-
-      switch (def.idleKind) {
-        case 'flowerBloom': {
-          // Head sprout blooms smoothly from closed bud to glowing open golden flower!
-          const bloom = 0.5 + 0.5 * Math.sin(t * 1.4);
-          headPitchX = -0.12 - bloom * 0.12;
-          if (r.special.flowerSprout) {
-            r.special.flowerSprout.petals.forEach(p => { p.rotation.x = THREE.MathUtils.lerp(-1.1, 0.15, bloom); });
-            r.special.flowerSprout.flowerHead.rotation.y = t * 0.9;
-          }
-          break;
-        }
-        case 'orbitMeditate': {
-          // Levitates serenely while 3D planets & golden halo orbit!
-          bodyY += 0.38 + Math.sin(t * 2.5) * 0.14;
-          r.legs.fl.hip.rotation.x = 0.45; r.legs.fr.hip.rotation.x = 0.45;
-          r.legs.bl.hip.rotation.x = -0.45; r.legs.br.hip.rotation.x = -0.45;
-          if (r.special.constellation) {
-            r.special.constellation.orbitGroup.rotation.y = t * 1.8;
-            r.special.constellation.halo.position.y = 0.44 + Math.sin(t * 3.5) * 0.04;
-          }
-          break;
-        }
-        case 'dandelionBat': {
-          // Playfully rears & bats upward at floating dandelion seeds!
-          const bat = Math.max(0, Math.sin(t * 3.6));
-          r.legs.fl.hip.rotation.x = -0.95 * bat;
-          headPitchX = -0.22 * bat;
-          break;
-        }
-        case 'noseButterfly': {
-          // 3D companion butterfly hovers near nose; head tracks & tilts curiously!
-          headRollZ = Math.sin(t * 2.6) * 0.22;
-          headYawY = Math.sin(t * 2.0) * 0.28;
-          if (r.special.butterfly) {
-            const bf = r.special.butterfly;
-            bf.bfGroup.position.set(Math.sin(t * 2.0) * 0.26, 0.34 + Math.cos(t * 3.4) * 0.12, 0.72);
-            const fl = Math.sin(t * 18) * 0.75;
-            bf.wL.rotation.y = fl;
-            bf.wR.rotation.y = -fl;
-          }
-          break;
-        }
-        case 'sakuraPrance': {
-          // Graceful prancing front-paw tap shaking loose sakura petals!
-          const tap = Math.sin(t * 5.0);
-          r.legs.fl.hip.rotation.x = Math.min(0, tap * 0.65);
-          r.legs.fr.hip.rotation.x = Math.min(0, -tap * 0.65);
-          headPitchX = -0.14;
-          break;
-        }
-        case 'leafWhirlwind': {
-          // Playful rhythmic bounce & happy head wiggle!
-          bodyY += Math.abs(Math.sin(t * 4.5)) * 0.12;
-          headRollZ = Math.sin(t * 4.5) * 0.16;
-          break;
-        }
-        case 'sunGroom': {
-          // Warm sun-basking paw groom + big fluffy tail swish!
-          bodyY -= 0.08;
-          r.legs.fl.hip.rotation.x = -0.85;
-          r.legs.fl.knee.rotation.x = -0.55;
-          headPitchX = 0.24 + Math.sin(t * 6.5) * 0.12;
-          break;
-        }
-        case 'starTailPlay': {
-          // Crouches playfully watching its glowing 3D star-tipped tail!
-          bodyY -= 0.07;
-          headYawY = Math.sin(t * 3.0) * 0.45;
-          if (r.special.starTip) r.special.starTip.rotation.z = t * 3.5;
-          break;
-        }
-        case 'bubbleJuggle': {
-          // Bounces translucent 3D bubble above its nose!
-          const bounce = Math.abs(Math.sin(t * 4.2));
-          headPitchX = -0.25 - bounce * 0.15;
-          if (r.special.bubble) {
-            r.special.bubble.position.y = 0.65 + bounce * 0.55;
-            r.special.bubble.scale.setScalar(0.85 + bounce * 0.25);
-          }
-          break;
-        }
-        case 'dragonSmoke': {
-          // Proud chest lift puffing violet 3D torus smoke rings!
-          headPitchX = -0.18 + Math.sin(t * 2.4) * 0.08;
-          break;
-        }
-        case 'cloudPillow': {
-          // Joyful bounce on its fluffy 3D cloud pillow!
-          const b = Math.abs(Math.sin(t * 3.8));
-          bodyY += 0.18 + b * 0.26;
-          if (r.special.cloudPillow) r.special.cloudPillow.position.y = -0.38 - b * 0.12;
-          break;
-        }
-        case 'fairyGroom': {
-          // Cute rhythmic ear-grooming paw bob!
-          r.legs.fr.hip.rotation.x = -0.95;
-          r.legs.fr.knee.rotation.x = -0.6;
-          headRollZ = -0.18 + Math.sin(t * 7.0) * 0.14;
-          break;
-        }
-      }
-    }
-
-    r.bodyPivot.position.y = bodyY;
-    r.bodyPivot.rotation.set(bodyPitchX, 0, bodyRollZ);
-    r.headPivot.rotation.set(headPitchX, headYawY, headRollZ);
-
-    // 5. 2-Segment Articulated 3D Dragon Wings Kinematics!
-    if (r.wings.length > 0) {
-      let shoulderZ = 0.25;
-      let elbowZ = 0.20;
-
-      if (cat.state === 'fly') {
-        if (cat.flightStage === 'takeoff') {
-          const u = Math.min(1, cat.actionTimer / 0.42);
-          shoulderZ = u < 0.45 ? 1.05 : THREE.MathUtils.lerp(1.05, -0.95, (u - 0.45) / 0.55);
-          elbowZ = u < 0.45 ? -0.35 : 0.35;
-        } else if (cat.flightStage === 'glide') {
-          shoulderZ = 0.24 + Math.sin(elapsed * 3.8 + cat.breathPhase) * 0.07;
-          elbowZ = -0.06;
-        } else if (cat.flightStage === 'flare') {
-          shoulderZ = -0.58;
-          elbowZ = -0.22;
-        } else {
-          // Asymmetric Dragon Wingbeat: 35% Fast Power Downstroke / 65% Folded Recovery Upstroke!
-          const p = cat.flightCycle % 1;
-          if (p < 0.35) {
-            const u = p / 0.35;
-            const e = u * u * (3 - 2 * u);
-            shoulderZ = THREE.MathUtils.lerp(1.08, -0.92, e);
-            elbowZ = THREE.MathUtils.lerp(-0.18, 0.35, e);
-          } else {
-            const u = (p - 0.35) / 0.65;
-            const e = u * u * (3 - 2 * u);
-            shoulderZ = THREE.MathUtils.lerp(-0.92, 1.08, e);
-            elbowZ = 0.25 + Math.sin(u * Math.PI) * 0.92; // Sharp wingtip fold on upstroke!
-          }
-        }
-      } else if (cat.state === 'cast' || cat.state === 'dance') {
-        shoulderZ = 0.55 + Math.sin(elapsed * 12) * 0.35;
-        elbowZ = 0.1;
-      } else {
-        shoulderZ = 0.22 + Math.sin(elapsed * 3.2 + cat.breathPhase) * 0.14;
-        elbowZ = 0.18;
-      }
-
-      r.wings.forEach(w => {
-        w.shoulder.rotation.z = w.side * shoulderZ;
-        w.elbow.rotation.z = w.side * elbowZ;
-      });
-    }
-
-    // 6. Ground Shadow & Quest/Buff Ring
-    const sf = Math.max(0.28, 1 - cat.altitude / 6.0);
-    r.shadow.scale.setScalar(sf);
-    r.shadow.material.opacity = 0.26 * sf;
-
-    const isWanted = mode === 'playing' && questRings.some(q => q.catId === def.id);
-    if (isWanted) {
-      r.groundRing.material.color.setHex(0xfacc15);
-      r.groundRing.material.opacity = 0.55 + 0.35 * Math.sin(elapsed * 7);
-    } else if (cat.buffType) {
-      r.groundRing.material.color.setHex(cat.buffType === 'speed' ? 0x38bdf8 : cat.buffType === 'magic' ? 0xfbbf24 : 0xf472b6);
-      r.groundRing.material.opacity = 0.65;
-    } else if (hoveredCat === cat) {
-      r.groundRing.material.color.setHex(def.accent);
-      r.groundRing.material.opacity = 0.65;
-    } else {
-      r.groundRing.material.opacity = 0;
-    }
   }
 
-  // --- UPDATE CAT AI & PHYSICS ---
+  function completeQuestRing(idx, cat) {
+    const q = questRings[idx];
+    questRings.splice(idx, 1);
+    defeatedCount++;
+    screenShake = 6;
+    burstSparkles(q.x, q.y - 24, q.catDef.accent, 22, 'star', 175);
+    sound.playFanfare(combo + 1);
+    addScore(180, q.x, q.y - 80, '#d97706', cat, '✨ ภารกิจสำเร็จ! ');
+    showToast(q.catDef.accent, `${q.catDef.icon} ${q.catDef.name} ถึงวงเวทแล้ว!`, 'รับโบนัสคอมโบ!');
+    startCatCast(cat, false, null);
+    if (mode === 'playing') spawnStarOrb(true);
+  }
+
+  function clearStormCloud(idx, cat) {
+    const cl = stormClouds[idx];
+    stormClouds.splice(idx, 1);
+    defeatedCount++;
+    screenShake = 7;
+    ['#f43f5e', '#f59e0b', '#10b981', '#38bdf8', '#a855f7'].forEach(col => {
+      burstSparkles(cl.x, cl.y, col, 6, 'star', 165);
+    });
+    sound.playFanfare(combo + 2);
+    addScore(200, cl.x, cl.y - 25, '#8b5cf6', cat, '🌈 ปัดเมฆ! ');
+    showToast('#a855f7', '🌈 เปลี่ยนเมฆฝนเป็นสายรุ้งสำเร็จ!', '+200 คะแนนและดาวโบนัส!');
+    if (mode === 'playing') spawnStarOrb(true);
+  }
+
+  function activateFever() {
+    if (feverCharge < 100 || feverActiveTimer > 0) return;
+    feverCharge = 0;
+    feverActiveTimer = 10.0;
+    screenShake = 8;
+    sound.playFanfare(5);
+    showToast('#ec4899', '🌈 RAINBOW FEVER 2X!', 'น้องแมวทั้ง 16 ตัวร่ายพลังพร้อมกันและคะแนนคูณสอง!');
+    cats.forEach((c, i) => {
+      setTimeout(() => {
+        if (c.state !== 'picked') {
+          if (c.def.canFly) startDragonFlight(c);
+          else startCatCast(c, false, null);
+        }
+      }, i * 55);
+    });
+    for (let i = 0; i < 4; i++) spawnStarOrb(true);
+    updateHud();
+  }
+
+  // --- UPDATE CAT AI, TURN-AROUND, FLIGHT & 16 UNIQUE IDLES ---
   function updateCat(cat, dt) {
     const buffSpd = cat.buffType === 'speed' ? 1.35 : 1.0;
-    const feverSpd = feverActiveTimer > 0 ? 1.3 : 1.0;
+    const feverSpd = feverActiveTimer > 0 ? 1.28 : 1.0;
     const spdMul = buffSpd * feverSpd;
 
-    cat.breathPhase += dt * 3.0;
+    cat.breathPhase += dt * 3.1;
     if (cat.buffTimer > 0) { cat.buffTimer -= dt; if (cat.buffTimer <= 0) cat.buffType = null; }
     if (cat.lickCooldown > 0) cat.lickCooldown = Math.max(0, cat.lickCooldown - dt);
 
-    // Smooth 360° 3D Y-axis turning!
-    cat.yaw = lerpAngle(cat.yaw, cat.targetYaw, Math.min(1, dt * 9.5));
-    cat.rig.root.rotation.y = cat.yaw;
+    // Natural eye-blink cycle
+    cat.blinkTimer -= dt;
+    if (cat.blinkTimer <= 0) {
+      cat.blinkProg += dt * 7.5;
+      if (cat.blinkProg >= 1) {
+        cat.blinkProg = 0;
+        cat.blinkTimer = 2.4 + Math.random() * 3.8;
+      }
+    }
+
+    // Smooth 2.5D non-paper-fold turn-around arc!
+    if (cat.turnTimer > 0) {
+      cat.turnTimer = Math.max(0, cat.turnTimer - dt);
+      if (!cat.turnHalfFlipped && cat.turnTimer <= 0.08) {
+        cat.dir = cat.targetDir;
+        cat.turnHalfFlipped = true;
+      }
+    } else if (cat.dir !== cat.targetDir) {
+      cat.dir = cat.targetDir;
+    }
 
     // CHURU MAGNET & LICKING
     if (churuMode && cat.state !== 'picked' && cat.state !== 'fly' && cat.state !== 'falling') {
-      const dist = Math.hypot(churuWorldPos.x - cat.x, churuWorldPos.z - cat.z);
-      if (dist < 1.95 && isSqueezingChuru) {
+      const dist = Math.hypot(pointerX - cat.x, pointerY - cat.y);
+      if (dist < 135 && isSqueezingChuru) {
         cat.state = 'lick';
-        cat.targetYaw = Math.atan2(churuWorldPos.x - cat.x, churuWorldPos.z - cat.z);
+        setCatTargetDir(cat, pointerX >= cat.x ? 1 : -1);
         if (cat.lickCooldown <= 0) {
-          cat.lickCooldown = 0.95;
+          cat.lickCooldown = 0.92;
           const fl = CHURU_FLAVORS[churuFlavor];
           cat.buffType = fl.buff;
           cat.buffTimer = 14.0;
-          burstSparkles3D(cat.x, getTerrainHeight(cat.x, cat.z) + 0.85, cat.z, 0xf472b6, 6, 1.8);
+          burstSparkles(cat.x + cat.dir * 32, cat.y - 54, '#f472b6', 5, 'heart', 85);
           sound.playPurrPop(cat.def.note);
-          addScore(fl.buff === 'hearts' ? 75 : 50, new THREE.Vector3(cat.x, getTerrainHeight(cat.x, cat.z) + 1.4, cat.z), '#ec4899', cat, '🐟 แผล็บๆ! ');
+          addScore(fl.buff === 'hearts' ? 75 : 50, cat.x, cat.y - 95, '#ec4899', cat, '🐟 แผล็บๆ! ');
         }
-        applyCatSkeletonPose(cat, dt);
         return;
-      } else if (dist < 5.6 && dist >= 1.55 && (cat.state === 'idle' || cat.state === 'walk' || cat.state === 'lick')) {
+      } else if (dist < 420 && dist >= 98 && (cat.state === 'idle' || cat.state === 'walk' || cat.state === 'lick')) {
         const idx = CAT_CATALOG.findIndex(d => d.id === cat.def.id);
         const angle = (idx / CAT_CATALOG.length) * Math.PI * 2;
-        cat.targetX = THREE.MathUtils.clamp(churuWorldPos.x + Math.cos(angle) * 1.65, -BOUNDS_X, BOUNDS_X);
-        cat.targetZ = THREE.MathUtils.clamp(churuWorldPos.z + Math.sin(angle) * 1.45, BOUNDS_Z_MIN, BOUNDS_Z_MAX);
+        cat.targetX = clamp(pointerX + Math.cos(angle) * 108, MARGIN_X, W - MARGIN_X);
+        cat.targetY = clamp(pointerY + Math.sin(angle) * 66, GROUND_TOP + 20, GROUND_BOT);
         cat.state = 'walk';
-      } else if (cat.state === 'lick' && (!isSqueezingChuru || dist >= 2.15)) {
-        cat.state = 'idle'; cat.stateTimer = 0.8;
+      } else if (cat.state === 'lick' && (!isSqueezingChuru || dist >= 155)) {
+        cat.state = 'idle'; cat.stateTimer = 0.9;
       }
     } else if (cat.state === 'lick') {
-      cat.state = 'idle'; cat.stateTimer = 0.8;
+      cat.state = 'idle'; cat.stateTimer = 0.9;
     }
 
     // Auto-collect Star Orbs
     if (mode === 'playing' && cat.state !== 'picked') {
       for (let i = starOrbs.length - 1; i >= 0; i--) {
         const o = starOrbs[i];
-        if (Math.hypot(o.x - cat.x, o.z - cat.z) < 1.0 && Math.abs(o.y - (getTerrainHeight(cat.x, cat.z) + cat.altitude + 0.5)) < 1.1) {
-          burstSparkles3D(o.x, o.y, o.z, 0xfef08a, 12, 2.5);
+        if (Math.hypot(o.x - cat.x, o.y - (cat.y - cat.altitude - 38)) < 68) {
+          burstSparkles(o.x, o.y, '#fde047', 12, 'star', 130);
           sound.playChime(cat.def.note * 1.25, 0.08);
-          addScore(o.golden ? 100 : 50, new THREE.Vector3(o.x, o.y + 0.5, o.z), '#d97706', cat, '⭐ ');
-          scene.remove(o.root);
+          addScore(o.golden ? 100 : 50, o.x, o.y - 20, '#d97706', cat, '⭐ ');
           starOrbs.splice(i, 1);
         }
       }
     }
 
-    // State Machine
+    // STATE MACHINE
     if (cat.state === 'picked') {
       cat.actionTimer += dt;
-      cat.pendulumVel += (-32 * cat.pendulumRoll - 5.5 * cat.pendulumVel) * dt;
-      cat.pendulumRoll = THREE.MathUtils.clamp(cat.pendulumRoll + cat.pendulumVel * dt, -0.55, 0.55);
+      cat.pendulumVel += (-30 * cat.pendulumAngle - 5.2 * cat.pendulumVel) * dt;
+      cat.pendulumAngle = clamp(cat.pendulumAngle + cat.pendulumVel * dt, -0.45, 0.45);
       // Swoop into Storm Clouds while holding!
-      const gy = getTerrainHeight(cat.x, cat.z);
       for (let i = stormClouds.length - 1; i >= 0; i--) {
         const cl = stormClouds[i];
-        if (Math.hypot(cl.x - cat.x, cl.y - (gy + cat.altitude + 0.6), cl.z - cat.z) < 1.55) {
+        if (Math.hypot(cl.x - cat.x, cl.y - (cat.y - cat.altitude - 50)) < 95) {
           clearStormCloud(i, cat);
         }
       }
     } else if (cat.state === 'falling') {
-      cat.vz -= (cat.def.canFly ? 6.5 : 16.5) * dt;
+      cat.vz -= (cat.def.canFly ? 420 : 980) * dt;
       cat.altitude += cat.vz * dt;
       if (cat.altitude <= 0) {
         cat.altitude = 0; cat.vz = 0;
         if (mode === 'playing') {
-          const rIdx = questRings.findIndex(q => q.catId === cat.def.id && Math.hypot(q.x - cat.x, q.z - cat.z) < 1.55);
+          const rIdx = questRings.findIndex(q => q.catId === cat.def.id && Math.hypot(q.x - cat.x, q.y - cat.y) < 96);
           if (rIdx !== -1) { completeQuestRing(rIdx, cat); return; }
         }
-        const nearMouse = mice.find(m => Math.hypot(m.x - cat.x, m.z - cat.z) < 2.2);
+        const nearMouse = mice.find(m => Math.hypot(m.x - cat.x, m.y - cat.y) < 135);
         if (nearMouse) { startCatPounce(cat, nearMouse); return; }
-        const nearSlime = shadowSlimes.find(s => Math.hypot(s.x - cat.x, s.z - cat.z) < 3.4);
+        const nearSlime = shadowSlimes.find(s => Math.hypot(s.x - cat.x, s.y - cat.y) < 220);
         if (nearSlime) { startCatCast(cat, false, { kind: 'slime', obj: nearSlime }); return; }
-        sound.playChime(cat.def.note * 0.75, 0.05);
-        cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.5 + Math.random() * 2.0;
+        sound.playChime(cat.def.note * 0.78, 0.05);
+        cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.6 + Math.random() * 2.0;
       }
     } else if (cat.state === 'cast') {
       cat.actionTimer += dt;
-      if (cat.actionTimer >= 0.34 && !cat.actionFired) {
+      if (cat.actionTimer >= 0.30 && !cat.actionFired) {
         cat.actionFired = true;
-        const gy = getTerrainHeight(cat.x, cat.z);
-        burstSparkles3D(cat.x, gy + 0.85, cat.z, cat.def.accent, 18, 3.2);
+        burstSparkles(cat.x + cat.dir * 20, cat.y - 62, cat.def.accent, 14, 'sparkle', 145);
         sound.playChime(cat.def.note, 0.08, 0);
         sound.playChime(cat.def.note * 1.25, 0.06, 0.08);
         let tgt = cat.spellTarget;
         if (!tgt && shadowSlimes.length > 0) {
-          const sl = [...shadowSlimes].sort((a, b) => Math.hypot(a.x - cat.x, a.z - cat.z) - Math.hypot(b.x - cat.x, b.z - cat.z))[0];
-          if (Math.hypot(sl.x - cat.x, sl.z - cat.z) < 7.0) tgt = { kind: 'slime', obj: sl };
+          const sl = [...shadowSlimes].sort((a, b) => Math.hypot(a.x - cat.x, a.y - cat.y) - Math.hypot(b.x - cat.x, b.y - cat.y))[0];
+          if (Math.hypot(sl.x - cat.x, sl.y - cat.y) < 480) tgt = { kind: 'slime', obj: sl };
         }
-        if (!tgt && stormClouds.length > 0 && Math.hypot(stormClouds[0].x - cat.x, stormClouds[0].z - cat.z) < 5.5) {
+        if (!tgt && stormClouds.length > 0 && Math.hypot(stormClouds[0].x - cat.x, stormClouds[0].y - cat.y) < 420) {
           tgt = { kind: 'cloud', obj: stormClouds[0] };
         }
         if (tgt) {
-          cat.targetYaw = Math.atan2(tgt.obj.x - cat.x, tgt.obj.z - cat.z);
+          setCatTargetDir(cat, tgt.obj.x >= cat.x ? 1 : -1);
           fireMagicBolt(cat, tgt.obj, tgt.kind);
         }
       }
-      if (cat.actionTimer >= 1.35) { cat.spellTarget = null; cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.8 + Math.random() * 2.2; }
+      if (cat.actionTimer >= 1.25) { cat.spellTarget = null; cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.8 + Math.random() * 2.4; }
     } else if (cat.state === 'pounce') {
       cat.actionTimer += dt;
       const m = mice.find(item => item.id === cat.chaseTargetId);
-      if (cat.actionTimer >= 0.28) {
-        if (!cat.actionFired) { cat.actionFired = true; cat.vz = 5.2; }
+      if (cat.actionTimer >= 0.25) {
+        if (!cat.actionFired) { cat.actionFired = true; cat.vz = 340; }
         if (m) {
-          const dx = m.x - cat.x, dz = m.z - cat.z, d = Math.hypot(dx, dz);
-          if (d > 0.15) { cat.x += (dx / d) * Math.min(d, 6.2 * dt); cat.z += (dz / d) * Math.min(d, 6.2 * dt); }
+          const dx = m.x - cat.x, dy = m.y - cat.y, d = Math.hypot(dx, dy);
+          if (d > 10) { cat.x += (dx / d) * Math.min(d, 380 * dt); cat.y += (dy / d) * Math.min(d, 260 * dt); }
         }
-        cat.vz -= 16.5 * dt;
+        cat.vz -= 1050 * dt;
         cat.altitude += cat.vz * dt;
         if (cat.altitude <= 0) {
           cat.altitude = 0; cat.vz = 0;
-          const hitIdx = mice.findIndex(item => Math.hypot(item.x - cat.x, item.z - cat.z) < 1.2);
+          const hitIdx = mice.findIndex(item => Math.hypot(item.x - cat.x, item.y - cat.y) < 78);
           if (hitIdx !== -1) {
             const caught = mice[hitIdx];
-            scene.remove(caught.root);
             mice.splice(hitIdx, 1);
             defeatedCount++;
-            addScore(caught.golden ? 180 : 120, new THREE.Vector3(cat.x, getTerrainHeight(cat.x, cat.z) + 1.3, cat.z), '#ec4899', cat, caught.golden ? '🐭✨ ง่ำๆ หนูทอง! ' : '🐭 ง่ำๆ! ');
-            showToast(cat.def.accentHex, `${cat.def.icon} ${cat.def.name} จับหนูได้แล้ว!`, 'ง่ำๆ อร่อยจังเลย ♥');
+            addScore(caught.golden ? 180 : 120, cat.x, cat.y - 95, '#ec4899', cat, caught.golden ? '🐭✨ ง่ำๆ หนูทอง! ' : '🐭 ง่ำๆ! ');
+            showToast(cat.def.accent, `${cat.def.icon} ${cat.def.name} จับหนูได้แล้ว!`, 'ง่ำๆ อร่อยจังเลย ♥');
             startCatEat(cat, caught.golden);
           } else { cat.state = 'idle'; cat.stateTimer = 1.0; }
         }
       }
     } else if (cat.state === 'eat') {
       cat.actionTimer += dt;
-      if (cat.actionTimer >= 1.3) startCatDance(cat);
+      if (cat.actionTimer >= 1.15) startCatDance(cat);
     } else if (cat.state === 'dance') {
       cat.actionTimer += dt;
-      cat.targetYaw += dt * 4.5;
-      if (cat.actionTimer >= 1.15) { cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.8 + Math.random() * 2.0; }
+      if (cat.actionTimer >= 1.05) { cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.8 + Math.random() * 2.2; }
     } else if (cat.state === 'chase') {
       const m = mice.find(item => item.id === cat.chaseTargetId);
       if (!m) { cat.state = 'idle'; cat.stateTimer = 0.6; }
       else {
-        const dx = m.x - cat.x, dz = m.z - cat.z, d = Math.hypot(dx, dz);
-        if (d < 1.75) startCatPounce(cat, m);
+        const dx = m.x - cat.x, dy = m.y - cat.y, d = Math.hypot(dx, dy);
+        if (d < 110) startCatPounce(cat, m);
         else {
-          const sp = cat.def.speed * 1.75 * spdMul;
+          const sp = cat.def.speed * 1.72 * spdMul;
           cat.x += (dx / d) * Math.min(d, sp * dt);
-          cat.z += (dz / d) * Math.min(d, sp * dt);
-          cat.targetYaw = Math.atan2(dx, dz);
-          cat.walkPhase += dt * 15 * spdMul;
+          cat.y += (dy / d) * Math.min(d, sp * 0.72 * dt);
+          setCatTargetDir(cat, dx >= 0 ? 1 : -1);
+          cat.walkPhase += dt * 13.5 * spdMul;
         }
       }
     } else if (cat.state === 'fly') {
-      // 4-PHASE 3D DRAGON FLIGHT BIOMECHANICS
+      // 4-PHASE 2.5D DRAGON FLIGHT BIOMECHANICS
       cat.actionTimer += dt;
       if (stormClouds.length > 0) {
         const cl = stormClouds[0];
-        cat.targetX = cl.x; cat.targetZ = cl.z; cat.targetAlt = Math.max(2.0, cl.y - getTerrainHeight(cl.x, cl.z));
-        if (Math.hypot(cl.x - cat.x, cl.y - (getTerrainHeight(cat.x, cat.z) + cat.altitude + 0.5), cl.z - cat.z) < 1.3) {
+        cat.targetX = cl.x;
+        cat.targetY = clamp(cl.y + 240, GROUND_TOP + 40, GROUND_BOT - 40);
+        cat.targetAlt = clamp(cat.targetY - cl.y, 140, 290);
+        if (Math.hypot(cl.x - cat.x, cl.y - (cat.y - cat.altitude - 44)) < 82) {
           clearStormCloud(0, cat);
           cat.flightStage = 'flare'; cat.actionTimer = 0;
         }
       }
-      const dx = cat.targetX - cat.x, dz = cat.targetZ - cat.z, d = Math.hypot(dx, dz);
+      const dx = cat.targetX - cat.x, dy = cat.targetY - cat.y, d = Math.hypot(dx, dy);
       if (cat.flightStage === 'takeoff') {
-        if (cat.actionTimer >= 0.18) {
+        if (cat.actionTimer >= 0.16) {
           if (cat.vz === 0) {
-            cat.vz = 5.4;
+            cat.vz = 320;
             sound.playWingWhoosh();
-            spawn3DParticle(cat.x, getTerrainHeight(cat.x, cat.z) + 0.1, cat.z, 0, 0.3, 0, 0xffffff, 3.2, 0.6, true);
+            spawnParticle({ x: cat.x, y: cat.y - 6, size: 22, color: '#ffffff', kind: 'ring', maxLife: 0.55 });
           }
           cat.altitude += cat.vz * dt;
-          cat.vz -= 4.2 * dt;
-          if (cat.actionTimer >= 0.44) { cat.flightStage = 'flap'; cat.flightCycle = 0; cat.flapCount = 0; }
+          cat.vz -= 250 * dt;
+          if (cat.actionTimer >= 0.42) { cat.flightStage = 'flap'; cat.flightCycle = 0; cat.flapCount = 0; }
         }
       } else if (cat.flightStage === 'flare') {
-        cat.altitude -= 2.6 * dt;
+        cat.altitude -= 175 * dt;
         if (cat.altitude <= 0) {
           cat.altitude = 0; cat.vz = 0;
-          spawn3DParticle(cat.x, getTerrainHeight(cat.x, cat.z) + 0.1, cat.z, 0, 0.15, 0, 0xffffff, 2.8, 0.5, true);
-          cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 2.0 + Math.random() * 2.0;
+          spawnParticle({ x: cat.x, y: cat.y - 4, size: 18, color: '#ffffff', kind: 'ring', maxLife: 0.48 });
+          cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 2.0 + Math.random() * 2.2;
         }
-      } else if (d < 0.85) {
+      } else if (d < 55) {
         cat.flightStage = 'flare'; cat.actionTimer = 0;
       } else {
-        const sp = cat.def.speed * (cat.flightStage === 'glide' ? 1.65 : 1.32) * spdMul;
+        const sp = cat.def.speed * (cat.flightStage === 'glide' ? 1.85 : 1.48) * spdMul;
         cat.x += (dx / d) * Math.min(d, sp * dt);
-        cat.z += (dz / d) * Math.min(d, sp * dt);
-        cat.targetYaw = Math.atan2(dx, dz);
+        cat.y += (dy / d) * Math.min(d, sp * 0.65 * dt);
+        setCatTargetDir(cat, dx >= 0 ? 1 : -1);
+
         if (cat.flightStage === 'flap') {
           const prev = cat.flightCycle % 1;
-          cat.flightCycle += dt * 2.15;
+          cat.flightCycle += dt * 2.25;
           const cur = cat.flightCycle % 1;
+          // Power downstroke pulse at 18% of cycle
           if (prev < 0.18 && cur >= 0.18) {
-            cat.vz = Math.min(3.5, (cat.targetAlt - cat.altitude) * 1.4 + 1.8);
+            cat.vz = Math.min(220, (cat.targetAlt - cat.altitude) * 1.45 + 115);
             sound.playWingWhoosh();
-            spawn3DParticle(cat.x, getTerrainHeight(cat.x, cat.z) + cat.altitude, cat.z, 0, -0.5, 0, cat.def.wingColor || 0xffffff, 2.4, 0.45, true);
+            spawnParticle({ x: cat.x, y: cat.y - cat.altitude - 18, size: 18, color: cat.def.wingColor || '#ffffff', kind: 'ring', maxLife: 0.42 });
           }
-          cat.vz -= 4.6 * dt;
-          cat.altitude = Math.max(0.9, cat.altitude + cat.vz * dt);
+          cat.vz -= 280 * dt;
+          cat.altitude = Math.max(60, cat.altitude + cat.vz * dt);
           if (Math.floor(cat.flightCycle) > cat.flapCount) {
             cat.flapCount = Math.floor(cat.flightCycle);
-            if (cat.flapCount >= 2 && cat.altitude >= cat.targetAlt * 0.78 && d > 2.2) {
+            if (cat.flapCount >= 2 && cat.altitude >= cat.targetAlt * 0.78 && d > 140) {
               cat.flightStage = 'glide';
-              cat.glideTimer = 1.2 + Math.random() * 0.55;
+              cat.glideTimer = 1.15 + Math.random() * 0.55;
             }
           }
         } else if (cat.flightStage === 'glide') {
           cat.glideTimer -= dt;
-          cat.altitude = Math.max(1.0, cat.altitude - 0.35 * dt);
-          // Twin wingtip vortex sparkles!
-          if (Math.random() < 0.6) {
-            const gy = getTerrainHeight(cat.x, cat.z) + cat.altitude + 0.55;
-            spawn3DParticle(cat.x + Math.cos(cat.yaw) * 0.7, gy, cat.z - Math.sin(cat.yaw) * 0.7, 0, 0.1, 0, cat.def.wingColor || 0xffffff, 0.45, 0.45);
-            spawn3DParticle(cat.x - Math.cos(cat.yaw) * 0.7, gy, cat.z + Math.sin(cat.yaw) * 0.7, 0, 0.1, 0, cat.def.accent, 0.45, 0.45);
+          cat.altitude = Math.max(68, cat.altitude - 22 * dt);
+          // Twin silky wingtip air-vortex sparkles!
+          if (Math.random() < 0.65) {
+            const wy = cat.y - cat.altitude - 62;
+            spawnParticle({ x: cat.x - cat.dir * 30, y: wy - 10, vx: -cat.dir * 35, vy: 6, size: 4.5, color: cat.def.wingColor || '#ffffff', kind: 'sparkle', maxLife: 0.45 });
+            spawnParticle({ x: cat.x - cat.dir * 24, y: wy + 8, vx: -cat.dir * 30, vy: 10, size: 4.0, color: cat.def.accent, kind: 'sparkle', maxLife: 0.45 });
           }
           if (cat.glideTimer <= 0 || cat.altitude < cat.targetAlt * 0.65) {
             cat.flightStage = 'flap'; cat.flightCycle = 0; cat.flapCount = 0;
@@ -1107,49 +783,86 @@ export function bootGame() {
         }
       }
     } else if (cat.state === 'walk') {
-      const dx = cat.targetX - cat.x, dz = cat.targetZ - cat.z, d = Math.hypot(dx, dz);
-      if (d < 0.25) {
+      const dx = cat.targetX - cat.x, dy = cat.targetY - cat.y, d = Math.hypot(dx, dy);
+      if (d < 16) {
         if (mode === 'playing') {
-          const rIdx = questRings.findIndex(q => q.catId === cat.def.id && Math.hypot(q.x - cat.x, q.z - cat.z) < 1.45);
+          const rIdx = questRings.findIndex(q => q.catId === cat.def.id && Math.hypot(q.x - cat.x, q.y - cat.y) < 90);
           if (rIdx !== -1) { completeQuestRing(rIdx, cat); return; }
         }
         cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 2.6 + Math.random() * 2.8;
       } else {
         const sp = cat.def.speed * spdMul;
         cat.x += (dx / d) * Math.min(d, sp * dt);
-        cat.z += (dz / d) * Math.min(d, sp * dt);
-        cat.targetYaw = Math.atan2(dx, dz);
-        cat.walkPhase += dt * 9.5 * spdMul;
+        cat.y += (dy / d) * Math.min(d, sp * 0.68 * dt);
+        setCatTargetDir(cat, dx >= 0 ? 1 : -1);
+        cat.walkPhase += dt * 8.6 * spdMul;
       }
     } else {
-      // IDLE
+      // 16 UNIQUE SIGNATURE IDLE ANIMATIONS + CUSTOM AMBIENT PARTICLES!
       cat.idleTime += dt;
-      // Dragon idle emits cute violet 3D torus smoke rings!
-      if (cat.def.idleKind === 'dragonSmoke' && Math.random() < dt * 0.8) {
-        const gy = getTerrainHeight(cat.x, cat.z) + 0.72;
-        spawn3DParticle(cat.x + Math.sin(cat.yaw) * 0.55, gy, cat.z + Math.cos(cat.yaw) * 0.55, Math.sin(cat.yaw) * 0.6, 0.55, Math.cos(cat.yaw) * 0.6, 0xc084fc, 0.7, 1.2, true);
-      }
-      if (cat.def.idleKind === 'sakuraPrance' && Math.random() < dt * 2.2) {
-        spawn3DParticle(cat.x + (Math.random() - 0.5) * 0.6, getTerrainHeight(cat.x, cat.z) + 1.1, cat.z + (Math.random() - 0.5) * 0.6, 0.3, -0.35, 0.1, 0xfbcfe8, 0.5, 1.3);
-      }
-      if (cat.def.idleKind === 'dandelionBat' && Math.random() < dt * 1.4) {
-        spawn3DParticle(cat.x + (Math.random() - 0.5) * 0.5, getTerrainHeight(cat.x, cat.z) + 0.9, cat.z + (Math.random() - 0.5) * 0.5, 0.4, 0.45, 0.1, 0xffffff, 0.45, 1.6);
+      const topY = cat.y - 76 * getDepthScale(cat.y);
+      switch (cat.def.idleKind) {
+        case 'flowerBloom':
+          if (Math.random() < dt * 2.2) spawnParticle({ x: cat.x + cat.dir * 8, y: topY - 12, vx: (Math.random() - 0.5) * 28, vy: -22, size: 4.5, color: '#fde047', kind: 'sparkle', maxLife: 1.1 });
+          break;
+        case 'constellationGlow':
+          if (Math.random() < dt * 2.0) spawnParticle({ x: cat.x + (Math.random() - 0.5) * 46, y: topY + 26 + (Math.random() - 0.5) * 28, vx: 0, vy: -14, size: 4.2, color: '#e0e7ff', kind: 'star', maxLife: 1.0 });
+          break;
+        case 'sakuraShower':
+          if (Math.random() < dt * 2.6) spawnParticle({ x: cat.x + (Math.random() - 0.5) * 44, y: topY - 8, vx: 22 + Math.random() * 16, vy: 18, size: 6.0, color: '#fbcfe8', kind: 'petal', maxLife: 1.5, gravity: 18 });
+          break;
+        case 'starTailSwish':
+          if (Math.random() < dt * 2.4) spawnParticle({ x: cat.x - cat.dir * 38, y: topY + 12, vx: -cat.dir * 16, vy: -18, size: 5.5, color: '#fef08a', kind: 'star', maxLife: 0.9 });
+          break;
+        case 'leafWhirlwind':
+          if (Math.random() < dt * 2.5) spawnParticle({ x: cat.x + Math.cos(elapsed * 4) * 38, y: topY + 24, vx: -Math.sin(elapsed * 4) * 35, vy: -26, size: 6.0, color: '#6ee7b7', kind: 'leaf', maxLife: 1.2 });
+          break;
+        case 'dandelionBat':
+          if (Math.random() < dt * 1.9) spawnParticle({ x: cat.x + cat.dir * 26, y: topY + 6, vx: 24 + Math.random() * 14, vy: -24, size: 4.5, color: '#ffffff', kind: 'sparkle', maxLife: 1.7 });
+          break;
+        case 'dragonSmoke':
+          if (Math.random() < dt * 0.95) spawnParticle({ x: cat.x + cat.dir * 34, y: topY + 18, vx: cat.dir * 26, vy: -34, size: 8, color: '#c084fc', kind: 'smoke', maxLife: 1.3 });
+          break;
+        case 'galaxyOrbit':
+          if (Math.random() < dt * 2.2) spawnParticle({ x: cat.x + Math.cos(elapsed * 2.8) * 32, y: topY - 6, vx: 0, vy: -10, size: 4.5, color: '#c7d2fe', kind: 'star', maxLife: 0.9 });
+          break;
+        case 'rainbowDust':
+          if (Math.random() < dt * 2.4) spawnParticle({ x: cat.x - cat.dir * 14, y: topY + 8, vx: (Math.random() - 0.5) * 26, vy: -16, size: 4.8, color: ['#fde68a', '#fbcfe8', '#bae6fd'][Math.floor(Math.random() * 3)], kind: 'sparkle', maxLife: 1.1 });
+          break;
+        case 'sunAntlerGlow':
+          if (Math.random() < dt * 2.0) spawnParticle({ x: cat.x + cat.dir * 10, y: topY - 10, vx: (Math.random() - 0.5) * 20, vy: -20, size: 5.0, color: '#fef08a', kind: 'sparkle', maxLife: 1.0 });
+          break;
+        case 'fairySparkle':
+          if (Math.random() < dt * 2.4) spawnParticle({ x: cat.x - cat.dir * 12, y: topY + 14, vx: (Math.random() - 0.5) * 30, vy: -22, size: 4.6, color: '#fed7aa', kind: 'star', maxLife: 1.0 });
+          break;
+        case 'moonNap':
+          if (Math.random() < dt * 1.1) spawnParticle({ x: cat.x + cat.dir * 18, y: topY + 24, vx: 10, vy: -24, size: 5.0, color: '#fef9c3', kind: 'star', maxLife: 1.4 });
+          break;
+        case 'daisyVine':
+          if (Math.random() < dt * 2.0) spawnParticle({ x: cat.x + (Math.random() - 0.5) * 36, y: topY + 12, vx: (Math.random() - 0.5) * 18, vy: -18, size: 5.2, color: '#bbf7d0', kind: 'petal', maxLife: 1.2 });
+          break;
+        case 'cloudBounce':
+          if (Math.random() < dt * 1.8) spawnParticle({ x: cat.x + (Math.random() - 0.5) * 44, y: cat.y - 10, vx: (Math.random() - 0.5) * 16, vy: -14, size: 7.0, color: '#ffffff', kind: 'bubble', maxLife: 1.0 });
+          break;
+        case 'bubbleJuggle':
+          if (Math.random() < dt * 2.2) spawnParticle({ x: cat.x + cat.dir * 26, y: topY + 10, vx: (Math.random() - 0.5) * 14, vy: -32, size: 7.5, color: '#a5f3fc', kind: 'bubble', maxLife: 1.35 });
+          break;
       }
 
       cat.stateTimer -= dt;
       if (cat.stateTimer <= 0) {
-        const closeMouse = mice.find(m => Math.hypot(m.x - cat.x, m.z - cat.z) < 4.5);
-        if (closeMouse && Math.random() < 0.72) { startCatChaseMouse(cat, closeMouse); }
+        const closeMouse = mice.find(m => Math.hypot(m.x - cat.x, m.y - cat.y) < 320);
+        if (closeMouse && Math.random() < 0.72) startCatChaseMouse(cat, closeMouse);
         else {
-          const closeSlime = shadowSlimes.find(s => Math.hypot(s.x - cat.x, s.z - cat.z) < 5.5);
+          const closeSlime = shadowSlimes.find(s => Math.hypot(s.x - cat.x, s.y - cat.y) < 380);
           if (closeSlime && Math.random() < 0.65) startCatCast(cat, false, { kind: 'slime', obj: closeSlime });
-          else if (cat.def.canFly && stormClouds.length > 0 && Math.random() < 0.55) startDragonFlight(cat, stormClouds[0].x, stormClouds[0].z);
+          else if (cat.def.canFly && stormClouds.length > 0 && Math.random() < 0.55) startDragonFlight(cat, stormClouds[0].x, clamp(stormClouds[0].y + 240, GROUND_TOP + 40, GROUND_BOT - 40));
           else {
             const r = Math.random();
             if (cat.def.canFly && r < 0.34) startDragonFlight(cat);
             else if (r < 0.80) {
-              cat.targetX = (Math.random() - 0.5) * 13.0;
-              cat.targetZ = BOUNDS_Z_MIN + Math.random() * (BOUNDS_Z_MAX - BOUNDS_Z_MIN);
+              cat.targetX = MARGIN_X + 30 + Math.random() * (W - (MARGIN_X + 30) * 2);
+              cat.targetY = GROUND_TOP + 22 + Math.random() * (GROUND_BOT - GROUND_TOP - 32);
               cat.state = 'walk';
             } else if (r < 0.92) startCatCast(cat, false, null);
             else startCatDance(cat);
@@ -1158,140 +871,143 @@ export function bootGame() {
       }
     }
 
-    // Snap cat root cleanly to 3D terrain height!
-    cat.x = THREE.MathUtils.clamp(cat.x, -BOUNDS_X, BOUNDS_X);
-    cat.z = THREE.MathUtils.clamp(cat.z, BOUNDS_Z_MIN, BOUNDS_Z_MAX);
-    cat.rig.root.position.set(cat.x, getTerrainHeight(cat.x, cat.z), cat.z);
-    applyCatSkeletonPose(cat, dt);
+    cat.x = clamp(cat.x, MARGIN_X, W - MARGIN_X);
+    cat.y = clamp(cat.y, GROUND_TOP, GROUND_BOT);
   }
 
   // --- UPDATE WORLD ---
   function updateWorld(dt) {
-    // Drifting clouds & swaying meadow flowers
-    world.clouds.forEach(c => {
-      c.group.position.x += c.speed * dt;
-      if (c.group.position.x > 26) c.group.position.x = -26;
+    skyClouds.forEach(c => {
+      c.x += c.speed * dt;
+      if (c.x > W + 180) c.x = -180;
     });
-    world.flowers.forEach(f => {
-      f.group.rotation.z = Math.sin(elapsed * 2.1 + f.phase) * 0.14;
+    pollenMotes.forEach(p => {
+      p.x += p.vx * dt;
+      p.y += Math.sin(elapsed * 1.4 + p.phase) * 10 * dt;
+      if (p.x > W + 20) p.x = -20;
     });
 
-    // Update 3D particles
-    for (let i = particles3D.length - 1; i >= 0; i--) {
-      const p = particles3D[i];
-      p.life += dt;
-      if (p.life >= p.maxLife) {
-        scene.remove(p.mesh);
-        p.mat.dispose();
-        particles3D.splice(i, 1);
-        continue;
+    // Soft-body separation between grounded cats so all 16 stay crisp & readable
+    for (let i = 0; i < cats.length; i++) {
+      const a = cats[i];
+      if (a.state === 'picked' || a.state === 'fly' || a.altitude > 24) continue;
+      for (let j = i + 1; j < cats.length; j++) {
+        const b = cats[j];
+        if (b.state === 'picked' || b.state === 'fly' || b.altitude > 24) continue;
+        const dx = b.x - a.x;
+        const dy = (b.y - a.y) * 1.55;
+        const d = Math.hypot(dx, dy);
+        const minSep = 88;
+        if (d < minSep && d > 0.1) {
+          const push = (minSep - d) * 0.5 * Math.min(1, dt * 5.2);
+          const nx = dx / d;
+          const ny = dy / d;
+          a.x = clamp(a.x - nx * push, MARGIN_X, W - MARGIN_X);
+          a.y = clamp(a.y - (ny / 1.55) * push, GROUND_TOP, GROUND_BOT);
+          b.x = clamp(b.x + nx * push, MARGIN_X, W - MARGIN_X);
+          b.y = clamp(b.y + (ny / 1.55) * push, GROUND_TOP, GROUND_BOT);
+        }
       }
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
-      const prog = p.life / p.maxLife;
-      p.mat.opacity = Math.sin(prog * Math.PI) * 0.88;
-      if (p.isRing) p.mesh.scale.setScalar(p.baseSize * (0.6 + prog * 1.1));
-      else p.mesh.scale.setScalar(p.baseSize * (1 - prog * 0.45));
+    }
+
+    // Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) { particles.splice(i, 1); continue; }
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vrot * dt;
     }
 
     // Mice
     for (let i = mice.length - 1; i >= 0; i--) {
       const m = mice[i];
       m.life += dt; m.phase += dt * 18;
-      const dx = m.tx - m.x, dz = m.tz - m.z, d = Math.hypot(dx, dz);
-      if (d < 0.35) { m.tx = (Math.random() - 0.5) * 12; m.tz = -2.2 + Math.random() * 5.8; }
-      else {
+      const dx = m.tx - m.x, dy = m.ty - m.y, d = Math.hypot(dx, dy);
+      if (d < 22) {
+        m.tx = 140 + Math.random() * (W - 280);
+        m.ty = GROUND_TOP + 55 + Math.random() * (GROUND_BOT - GROUND_TOP - 100);
+      } else {
         m.x += (dx / d) * Math.min(d, m.speed * dt);
-        m.z += (dz / d) * Math.min(d, m.speed * dt);
-        m.yaw = lerpAngle(m.yaw, Math.atan2(dx, dz), Math.min(1, dt * 10));
+        m.y += (dy / d) * Math.min(d, m.speed * 0.65 * dt);
+        m.dir = dx >= 0 ? 1 : -1;
       }
-      m.root.position.set(m.x, getTerrainHeight(m.x, m.z) + Math.abs(Math.sin(m.phase)) * 0.08, m.z);
-      m.root.rotation.y = m.yaw;
-      m.tail.rotation.z = Math.sin(m.phase) * 0.45;
-      if (m.life >= m.maxLife) { scene.remove(m.root); mice.splice(i, 1); }
+      if (m.life >= m.maxLife) mice.splice(i, 1);
     }
 
     // Shadow Slimes
     for (let i = shadowSlimes.length - 1; i >= 0; i--) {
       const s = shadowSlimes[i];
-      s.life += dt; s.hopPhase += dt * 5.0;
-      if (s.hitFlash > 0) {
-        s.hitFlash = Math.max(0, s.hitFlash - dt * 4);
-        s.bodyMat.emissive.setHex(s.hitFlash > 0.2 ? 0xf472b6 : 0x3b0764);
-      }
+      s.life += dt; s.hopPhase += dt * 5.2;
+      if (s.hitFlash > 0) s.hitFlash = Math.max(0, s.hitFlash - dt * 4);
       const bounce = Math.max(0, Math.sin(s.hopPhase));
-      const dx = s.tx - s.x, dz = s.tz - s.z, d = Math.hypot(dx, dz);
-      if (d < 0.4) { s.tx = (Math.random() - 0.5) * 10; s.tz = -2.0 + Math.random() * 5.2; }
-      else {
-        const move = bounce * 1.45;
+      const dx = s.tx - s.x, dy = s.ty - s.y, d = Math.hypot(dx, dy);
+      if (d < 26) {
+        s.tx = 180 + Math.random() * (W - 360);
+        s.ty = GROUND_TOP + 70 + Math.random() * (GROUND_BOT - GROUND_TOP - 120);
+      } else {
+        const move = bounce * 95;
         s.x += (dx / d) * Math.min(d, move * dt);
-        s.z += (dz / d) * Math.min(d, move * dt);
-        s.root.rotation.y = Math.atan2(dx, dz);
+        s.y += (dy / d) * Math.min(d, move * 0.65 * dt);
       }
-      s.root.position.set(s.x, getTerrainHeight(s.x, s.z), s.z);
-      s.dome.position.y = 0.06 + bounce * 0.55;
-      s.dome.scale.set(1 + (0.4 - bounce) * 0.22, 1 - (0.4 - bounce) * 0.22, 1 + (0.4 - bounce) * 0.22);
-      if (s.life >= s.maxLife) { scene.remove(s.root); shadowSlimes.splice(i, 1); }
+      if (s.life >= s.maxLife) shadowSlimes.splice(i, 1);
     }
 
     // Homing Magic Bolts
     for (let i = magicBolts.length - 1; i >= 0; i--) {
       const b = magicBolts[i]; b.life += dt;
       const target = b.targetKind === 'slime' ? shadowSlimes.find(s => s.id === b.targetId) : stormClouds.find(c => c.id === b.targetId);
-      if (!target || b.life >= b.maxLife) { scene.remove(b.mesh); magicBolts.splice(i, 1); continue; }
-      const tp = new THREE.Vector3(target.x, b.targetKind === 'slime' ? getTerrainHeight(target.x, target.z) + 0.45 : target.y, target.z);
-      const dir = tp.clone().sub(b.mesh.position);
-      if (dir.length() < 0.55) {
-        burstSparkles3D(tp.x, tp.y, tp.z, b.cat.def.accent, 16, 3.0);
+      if (!target || b.life >= b.maxLife) { magicBolts.splice(i, 1); continue; }
+      const tx = target.x, ty = b.targetKind === 'slime' ? target.y - 28 : target.y;
+      const dx = tx - b.x, dy = ty - b.y, d = Math.hypot(dx, dy);
+      if (d < 34) {
+        burstSparkles(tx, ty, b.color, 16, 'star', 165);
         if (b.targetKind === 'slime') {
           target.hp -= b.dmg; target.hitFlash = 1.0;
           sound.playChime(b.cat.def.note * 1.4, 0.08);
           if (target.hp <= 0) {
             const idx = shadowSlimes.findIndex(s => s.id === target.id);
-            if (idx !== -1) { scene.remove(target.root); shadowSlimes.splice(idx, 1); }
-            defeatedCount++; screenShake = 0.28;
-            burstSparkles3D(tp.x, tp.y, tp.z, 0xfde047, 22, 3.8);
+            if (idx !== -1) shadowSlimes.splice(idx, 1);
+            defeatedCount++; screenShake = 6;
+            burstSparkles(tx, ty, '#fde047', 20, 'star', 190);
             sound.playFanfare(combo + 1);
-            addScore(160, tp.clone().add(new THREE.Vector3(0, 0.6, 0)), '#7c3aed', b.cat, '✨ กำจัดสไลม์! ');
+            addScore(160, tx, ty - 34, '#7c3aed', b.cat, '✨ กำจัดสไลม์! ');
             if (mode === 'playing') spawnStarOrb(true);
             startCatDance(b.cat);
-          } else addFloatingText(tp.clone().add(new THREE.Vector3(0, 0.5, 0)), 'ZAP! ✨', b.cat.def.accentHex, 0.95);
+          } else addFloatingText(tx, ty - 32, 'ZAP! ✨', b.color, 0.95);
         } else {
           const idx = stormClouds.findIndex(c => c.id === target.id);
           if (idx !== -1) clearStormCloud(idx, b.cat);
         }
-        scene.remove(b.mesh); magicBolts.splice(i, 1); continue;
+        magicBolts.splice(i, 1);
+        continue;
       }
-      b.mesh.position.add(dir.normalize().multiplyScalar(b.speed * dt));
-      if (Math.random() < 0.65) spawn3DParticle(b.mesh.position.x, b.mesh.position.y, b.mesh.position.z, 0, 0.2, 0, b.cat.def.accent, 0.5, 0.35);
+      b.x += (dx / d) * b.speed * dt;
+      b.y += (dy / d) * b.speed * dt;
+      if (Math.random() < 0.7) spawnParticle({ x: b.x, y: b.y, size: 5, color: b.color, kind: 'sparkle', maxLife: 0.32 });
     }
 
     // Storm Clouds
     for (let i = stormClouds.length - 1; i >= 0; i--) {
       const cl = stormClouds[i]; cl.life += dt;
       cl.x += cl.vx * dt;
-      cl.root.position.set(cl.x, cl.y + Math.sin(elapsed * 2.4 + cl.id) * 0.22, cl.z);
-      if (cl.life >= cl.maxLife || Math.abs(cl.x) > 10.5) { scene.remove(cl.root); stormClouds.splice(i, 1); }
+      if (cl.life >= cl.maxLife || cl.x < -120 || cl.x > W + 120) stormClouds.splice(i, 1);
     }
 
     // Quest Rings & Star Orbs
     for (let i = questRings.length - 1; i >= 0; i--) {
-      const q = questRings[i]; q.life += dt;
-      q.outer.rotation.z = elapsed * 1.1;
-      q.inner.rotation.z = -elapsed * 1.6;
-      if (q.life >= q.maxLife) { scene.remove(q.root); questRings.splice(i, 1); }
+      questRings[i].life += dt;
+      if (questRings[i].life >= questRings[i].maxLife) questRings.splice(i, 1);
     }
     for (let i = starOrbs.length - 1; i >= 0; i--) {
       const o = starOrbs[i]; o.life += dt;
-      o.mesh.rotation.y = elapsed * 2.6;
-      o.halo.lookAt(camera.position);
       if (!o.landed) {
-        o.y -= 2.2 * dt;
-        if (o.y <= o.targetY) { o.y = o.targetY; o.landed = true; }
+        o.y += 175 * dt;
+        if (o.y >= o.targetY) { o.y = o.targetY; o.landed = true; }
       }
-      o.root.position.set(o.x, o.y + (o.landed ? Math.sin(elapsed * 4 + o.id) * 0.12 : 0), o.z);
-      if (o.life >= o.maxLife) { scene.remove(o.root); starOrbs.splice(i, 1); }
+      if (o.life >= o.maxLife) starOrbs.splice(i, 1);
     }
 
     if (mode !== 'playing') {
@@ -1300,7 +1016,7 @@ export function bootGame() {
       return;
     }
 
-    // Timed Game Round
+    // Timed Round
     timeLeft -= dt;
     if (timeLeft <= 0) { timeLeft = 0; finishGameRound(); return; }
     if (combo > 0) { comboTimer -= dt; if (comboTimer <= 0) combo = 0; }
@@ -1314,98 +1030,805 @@ export function bootGame() {
     updateHud();
   }
 
-  // --- 2D OVERLAY RENDERER (Labels, Quest Ring Icons, Floating Scores, Churu Tube) ---
-  function render2DOverlay(dt) {
-    octx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
-
-    // Quest ring floating icon pills
-    for (const q of questRings) {
-      const p = projectToOverlay(new THREE.Vector3(q.x, q.y + 1.35, q.z));
-      if (!p.visible) continue;
-      const matched = draggedCat && draggedCat.def.id === q.catId;
-      octx.save();
-      octx.font = '800 13px "Segoe UI", "Noto Sans Thai", sans-serif';
-      const txt = matched ? 'ปล่อยลงตรงนี้! ✨' : `วาง ${q.catDef.icon} ${q.catDef.name.replace('น้องแมว', '')}`;
-      const tw = octx.measureText(txt).width;
-      octx.fillStyle = matched ? '#fef08a' : 'rgba(255, 252, 244, 0.92)';
-      octx.strokeStyle = q.catDef.accentHex;
-      octx.lineWidth = 2;
-      octx.beginPath();
-      octx.roundRect(p.x - tw / 2 - 10, p.y - 13, tw + 20, 26, 13);
-      octx.fill(); octx.stroke();
-      octx.fillStyle = '#3b2f2f';
-      octx.textAlign = 'center'; octx.textBaseline = 'middle';
-      octx.fillText(txt, p.x, p.y);
-      octx.restore();
+  // --- DRAWING HELPERS (HAND-DRAWN STORYBOOK 2.5D STYLE) ---
+  function drawCloud(x, y, s, alpha) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#ffffff';
+    const puffs = [[0, 0, 30], [-28, 7, 22], [28, 6, 24], [10, -10, 22], [-10, -7, 19]];
+    for (const [px, py, r] of puffs) {
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
     }
+    ctx.restore();
+  }
 
-    // Hover / Quest beacon label on cats
-    for (const cat of cats) {
-      const isWanted = mode === 'playing' && questRings.some(q => q.catId === cat.def.id);
-      if ((isWanted && cat.state !== 'picked') || (hoveredCat === cat && !draggedCat && !churuMode && mode !== 'title' && mode !== 'ended')) {
-        const gy = getTerrainHeight(cat.x, cat.z);
-        const p = projectToOverlay(new THREE.Vector3(cat.x, gy + cat.altitude + 1.48, cat.z));
-        if (!p.visible) continue;
-        const labelY = Math.max(68, p.y);
-        octx.save();
-        octx.font = '700 12.5px "Segoe UI", "Noto Sans Thai", sans-serif';
-        const txt = isWanted ? `${cat.def.icon} อุ้มลงวงเวท!` : `${cat.def.icon} ${cat.def.name} (♥${cat.hearts})`;
-        const tw = octx.measureText(txt).width;
-        octx.fillStyle = isWanted ? '#fef08a' : 'rgba(255, 252, 244, 0.90)';
-        octx.strokeStyle = isWanted ? '#d97706' : 'rgba(168, 139, 108, 0.4)';
-        octx.lineWidth = 1.5;
-        octx.beginPath();
-        octx.roundRect(p.x - tw / 2 - 10, labelY - 12, tw + 20, 24, 12);
-        octx.fill(); octx.stroke();
-        octx.fillStyle = '#3b2f2f';
-        octx.textAlign = 'center'; octx.textBaseline = 'middle';
-        octx.fillText(txt, p.x, labelY);
-        octx.restore();
+  function drawQuestRing(q) {
+    const ds = getDepthScale(q.y);
+    const rx = 56 * ds, ry = 22 * ds;
+    const matched = draggedCat && draggedCat.def.id === q.catId;
+    const pulse = 1 + Math.sin(elapsed * 5) * 0.06;
+
+    ctx.save();
+    ctx.translate(q.x, q.y);
+
+    // Soft light pillar
+    const grad = ctx.createLinearGradient(0, -110 * ds, 0, 0);
+    grad.addColorStop(0, 'rgba(255,255,255,0)');
+    grad.addColorStop(1, matched ? 'rgba(250,204,21,0.34)' : 'rgba(255,250,235,0.28)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * pulse, ry * pulse, 0, 0, Math.PI * 2);
+    ctx.rect(-rx * 0.9, -110 * ds, rx * 1.8, 110 * ds);
+    ctx.fill();
+
+    // Glowing outer & inner magic circle
+    ctx.strokeStyle = matched ? '#facc15' : q.catDef.accent;
+    ctx.lineWidth = matched ? 4 : 3;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * pulse, ry * pulse, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.setLineDash([7, 6]);
+    ctx.lineDashOffset = -elapsed * 26;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 0.72, ry * 0.72, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Label pill
+    ctx.font = '800 13px "Segoe UI", "Noto Sans Thai", sans-serif';
+    const txt = matched ? 'ปล่อยลงตรงนี้! ✨' : `วาง ${q.catDef.icon} ${q.catDef.name.replace('น้องแมว', '')}`;
+    const tw = ctx.measureText(txt).width;
+    const ly = -54 * ds;
+    ctx.fillStyle = matched ? '#fef08a' : 'rgba(255,252,244,0.94)';
+    ctx.strokeStyle = q.catDef.accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-tw / 2 - 11, ly - 13, tw + 22, 26, 13);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#3b2f2f';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(txt, 0, ly);
+    ctx.restore();
+  }
+
+  function drawStarOrb(o) {
+    const ds = getDepthScale(o.targetY);
+    const bob = o.landed ? Math.sin(elapsed * 4.5 + o.id) * 6 : 0;
+    const y = o.y + bob;
+    ctx.save();
+    // Ground shadow
+    ctx.fillStyle = 'rgba(80,100,50,0.18)';
+    ctx.beginPath();
+    ctx.ellipse(o.x, o.targetY + 12, 16 * ds, 6 * ds, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(o.x, y);
+    const r = (o.golden ? 17 : 13) * ds;
+    // Glow halo
+    const g = ctx.createRadialGradient(0, 0, 2, 0, 0, r * 1.9);
+    g.addColorStop(0, o.golden ? 'rgba(254,240,138,0.85)' : 'rgba(249,168,212,0.8)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2); ctx.fill();
+
+    // 4-point storybook star
+    ctx.rotate(elapsed * 1.8);
+    ctx.fillStyle = o.golden ? '#fde047' : '#f9a8d4';
+    ctx.strokeStyle = '#92400e';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const rad = i % 2 === 0 ? r : r * 0.42;
+      if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawMouse(m) {
+    const ds = getDepthScale(m.y);
+    const hop = Math.abs(Math.sin(m.phase)) * 6 * ds;
+    ctx.save();
+    ctx.translate(m.x, m.y);
+    // Shadow
+    ctx.fillStyle = 'rgba(65,85,42,0.22)';
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 20 * ds, 7 * ds, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(0, -10 * ds - hop);
+    ctx.scale(m.dir * ds, ds);
+
+    // Wiggling pink tail
+    ctx.strokeStyle = '#f472b6';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-16, 2);
+    ctx.quadraticCurveTo(-30, -4 + Math.sin(m.phase) * 8, -36, -8);
+    ctx.stroke();
+
+    // Body (hand-drawn warm ink outline)
+    ctx.fillStyle = m.golden ? '#fef08a' : '#e2e8f0';
+    ctx.strokeStyle = '#5c4338';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 18, 12, 0, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    // Round ear
+    ctx.fillStyle = m.golden ? '#fde047' : '#cbd5e1';
+    ctx.beginPath(); ctx.arc(8, -11, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fbcfe8';
+    ctx.beginPath(); ctx.arc(8.5, -11, 4, 0, Math.PI * 2); ctx.fill();
+
+    // Eye & pink nose
+    ctx.fillStyle = '#291d1a';
+    ctx.beginPath(); ctx.arc(11, -2, 2.3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#f472b6';
+    ctx.beginPath(); ctx.arc(19, 0, 2.8, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawShadowSlime(s) {
+    const ds = getDepthScale(s.y);
+    const bounce = Math.max(0, Math.sin(s.hopPhase));
+    const sx = 1 + (0.35 - bounce) * 0.22;
+    const sy = 1 - (0.35 - bounce) * 0.22;
+
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.fillStyle = 'rgba(45,20,70,0.28)';
+    ctx.beginPath();
+    ctx.ellipse(0, 3, 30 * ds * (1 - bounce * 0.2), 10 * ds, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(0, -bounce * 34 * ds);
+    ctx.scale(ds * sx, ds * sy);
+
+    // Watercolor shadow slime blob
+    const g = ctx.createRadialGradient(-8, -28, 6, 0, -18, 36);
+    g.addColorStop(0, s.hitFlash > 0.2 ? '#f472b6' : '#8b5cf6');
+    g.addColorStop(1, s.hitFlash > 0.2 ? '#db2777' : '#4c1d95');
+    ctx.fillStyle = g;
+    ctx.strokeStyle = '#2e1065';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.moveTo(-28, 0);
+    ctx.quadraticCurveTo(-30, -38, 0, -40);
+    ctx.quadraticCurveTo(30, -38, 28, 0);
+    ctx.quadraticCurveTo(0, 6, -28, 0);
+    ctx.fill(); ctx.stroke();
+
+    // Glowing mischievous eyes
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath(); ctx.ellipse(-9, -20, 4.5, 5.5, -0.15, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(9, -20, 4.5, 5.5, 0.15, 0, Math.PI * 2); ctx.fill();
+
+    // HP dots
+    for (let i = 0; i < s.maxHp; i++) {
+      ctx.fillStyle = i < s.hp ? '#f43f5e' : 'rgba(255,255,255,0.35)';
+      ctx.beginPath(); ctx.arc((i - 0.5) * 12, -50, 4, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawStormCloud(cl) {
+    const bob = Math.sin(elapsed * 2.5 + cl.id) * 8;
+    const puffs = [[0, 0, 30], [-28, 8, 22], [28, 8, 23], [10, -10, 22], [-10, -7, 19]];
+    ctx.save();
+    ctx.translate(cl.x, cl.y + bob);
+    // Clean outline pass (outer slightly larger circles)
+    ctx.fillStyle = '#334155';
+    for (const [px, py, r] of puffs) {
+      ctx.beginPath(); ctx.arc(px, py, r + 3, 0, Math.PI * 2); ctx.fill();
+    }
+    // Clean slate interior pass (zero inner stroke seams!)
+    ctx.fillStyle = '#64748b';
+    for (const [px, py, r] of puffs) {
+      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
+    }
+    // Soft highlight top
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.35)';
+    ctx.beginPath(); ctx.arc(-6, -12, 13, 0, Math.PI * 2); ctx.fill();
+
+    // Cute yellow lightning spark
+    ctx.fillStyle = '#facc15';
+    ctx.strokeStyle = '#a16207';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(2, 16); ctx.lineTo(-8, 34); ctx.lineTo(0, 34); ctx.lineTo(-4, 48); ctx.lineTo(10, 28); ctx.lineTo(2, 28);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  // --- DRAW A 2.5D HAND-DRAWN CAT WITH ZERO PAPER-FOLD, FULL LEGS & SIGNATURE EFFECTS ---
+  function drawCat25D(cat) {
+    const ds = getDepthScale(cat.y) * cat.def.baseScale;
+    const frames = cat.frames;
+
+    // 1. Choose exact sprite frame (0..7) from the 8-frame hand-drawn sheet!
+    let frameIdx = 0;
+    let rot = 0;
+    let extraY = 0;
+    let sx = 1;
+    let sy = 1;
+    let skewY = 0;
+
+    const breath = Math.sin(cat.breathPhase);
+
+    if (cat.state === 'picked') {
+      frameIdx = cat.actionTimer > 0.75 ? 7 : 6; // Surprised 'o' -> Happy smiling '^ ^'!
+      rot = cat.pendulumAngle;
+      sx = 0.98 + breath * 0.02;
+      sy = 1.02 - breath * 0.02;
+    } else if (cat.state === 'falling') {
+      frameIdx = cat.def.canFly ? 3 : 6;
+      rot = cat.dir * 0.08;
+    } else if (cat.state === 'fly') {
+      if (cat.flightStage === 'takeoff') {
+        frameIdx = cat.actionTimer < 0.16 ? 4 : 5;
+        sy = cat.actionTimer < 0.16 ? 0.88 : 1.08;
+        sx = cat.actionTimer < 0.16 ? 1.1 : 0.94;
+      } else if (cat.flightStage === 'flare') {
+        frameIdx = 5;
+        rot = -cat.dir * 0.14;
+      } else if (cat.flightStage === 'glide') {
+        frameIdx = 3; // Spread-wing joyful soaring pose
+        rot = Math.sin(elapsed * 3.2 + cat.breathPhase) * 0.10 - cat.dir * 0.06;
+        extraY = Math.sin(elapsed * 4.0 + cat.breathPhase) * 5;
+      } else {
+        // Asymmetric Dragon Wingbeat: 35% fast downstroke (0->1->2) / 65% recovery upstroke (3->0)
+        const p = cat.flightCycle % 1;
+        frameIdx = p < 0.18 ? 1 : p < 0.35 ? 2 : p < 0.68 ? 3 : 0;
+        rot = -cat.dir * (0.14 - (p < 0.35 ? p * 0.3 : 0.06));
+        sy = p < 0.35 ? 1.05 : 0.96;
+      }
+    } else if (cat.state === 'walk' || cat.state === 'chase') {
+      frameIdx = Math.floor(cat.walkPhase) % 4;
+      extraY = -Math.abs(Math.sin(cat.walkPhase * Math.PI * 0.5)) * (cat.state === 'chase' ? 8 : 4);
+      rot = Math.sin(cat.walkPhase * Math.PI * 0.5) * 0.035;
+    } else if (cat.state === 'pounce') {
+      frameIdx = cat.actionTimer < 0.25 ? 4 : 3;
+      sx = cat.actionTimer < 0.25 ? 1.12 : 0.94;
+      sy = cat.actionTimer < 0.25 ? 0.86 : 1.08;
+      rot = cat.actionTimer < 0.25 ? 0 : -cat.dir * 0.16;
+    } else if (cat.state === 'cast') {
+      frameIdx = cat.actionTimer < 0.18 ? 4 : 5;
+      extraY = cat.actionTimer >= 0.18 ? -Math.sin(Math.min(1, (cat.actionTimer - 0.18) / 0.8) * Math.PI) * 14 : 0;
+      sx = 1 + Math.sin(cat.actionTimer * 12) * 0.03;
+      sy = 1 - Math.sin(cat.actionTimer * 12) * 0.03;
+    } else if (cat.state === 'eat') {
+      frameIdx = 4;
+      const chew = Math.abs(Math.sin(cat.actionTimer * 16));
+      sy = 0.95 + chew * 0.08;
+      sx = 1.04 - chew * 0.05;
+    } else if (cat.state === 'lick') {
+      frameIdx = Math.floor(elapsed * 5) % 2 === 0 ? 4 : 3;
+      const lickBob = Math.sin(elapsed * 14);
+      rot = cat.dir * (0.04 + lickBob * 0.04);
+      sy = 0.97 + Math.abs(lickBob) * 0.05;
+    } else if (cat.state === 'dance') {
+      frameIdx = 5;
+      extraY = -Math.abs(Math.sin(cat.actionTimer * 10)) * 20;
+      rot = Math.sin(cat.actionTimer * 10) * 0.12;
+    } else {
+      // IDLE — 16 Unique Signature Idle Motions!
+      const t = cat.idleTime;
+      sx = 1 - breath * 0.016;
+      sy = 1 + breath * 0.024;
+      switch (cat.def.idleKind) {
+        case 'moonNap':
+          frameIdx = 4; // Cozy sleeping curled pose!
+          sy = 0.98 + Math.sin(t * 2.0) * 0.03;
+          break;
+        case 'bubbleJuggle':
+          frameIdx = 4; // Cozy watching bubble!
+          rot = Math.sin(t * 3.0) * 0.03;
+          break;
+        case 'flowerBloom':
+          frameIdx = Math.sin(t * 1.4) > 0.35 ? 3 : 0;
+          extraY = -Math.max(0, Math.sin(t * 3.2)) * 5;
+          break;
+        case 'constellationGlow':
+          frameIdx = 4; // Mystical sitting gaze!
+          break;
+        case 'sakuraShower':
+          frameIdx = Math.sin(t * 2.2) > 0.25 ? 3 : 0;
+          extraY = -Math.abs(Math.sin(t * 3.6)) * 6;
+          break;
+        case 'starTailSwish':
+          frameIdx = Math.sin(t * 2.6) > 0 ? 4 : 2;
+          rot = Math.sin(t * 4.5) * 0.04;
+          break;
+        case 'noseButterfly':
+          frameIdx = Math.sin(t * 2.0) > 0.2 ? 5 : 4;
+          extraY = -Math.abs(Math.sin(t * 3.2)) * 4;
+          break;
+        case 'leafWhirlwind':
+          frameIdx = Math.sin(t * 2.8) > 0.3 ? 3 : 4;
+          extraY = -Math.abs(Math.sin(t * 4.4)) * 9;
+          break;
+        case 'dandelionBat':
+          frameIdx = Math.sin(t * 1.9) > 0.1 ? 5 : 0;
+          break;
+        case 'dragonSmoke':
+          frameIdx = 4;
+          sy = 1 + Math.max(0, Math.sin(t * 2.4)) * 0.05;
+          break;
+        case 'galaxyOrbit':
+          frameIdx = 4;
+          break;
+        case 'cloudBounce':
+          frameIdx = Math.sin(t * 3.4) > 0 ? 3 : 4;
+          extraY = -Math.abs(Math.sin(t * 3.4)) * 12;
+          break;
+        default:
+          frameIdx = Math.sin(t * 1.5) > 0.45 ? 3 : 0;
+          break;
       }
     }
 
-    // Floating score popups
+    // 2. Non-paper-fold 2.5D Turn-Around Arc-Hop (scaleX NEVER drops below 0.62!)
+    let turnScaleX = 1;
+    let turnHopY = 0;
+    if (cat.turnTimer > 0) {
+      const u = 1 - cat.turnTimer / 0.16; // 0 -> 1
+      const dip = Math.sin(u * Math.PI);  // peaks at 1 at midpoint
+      turnScaleX = 1 - dip * 0.38;        // minimum 0.62 -> zero flat paper fold!
+      turnHopY = -dip * 9 * ds;
+      skewY = (u < 0.5 ? 1 : -1) * dip * 0.075 * cat.dir;
+    }
+
+    // Natural subtle blink micro-squash
+    if (cat.blinkProg > 0 && cat.state !== 'picked') {
+      const b = Math.sin(cat.blinkProg * Math.PI);
+      sy *= 1 - b * 0.025;
+      sx *= 1 + b * 0.02;
+    }
+
+    // 3. Soft 2.5D Ground Shadow & Quest/Buff Ring
+    const altRatio = clamp(1 - cat.altitude / 320, 0.28, 1);
+    ctx.save();
+    ctx.translate(cat.x, cat.y);
+
+    // Quest / Buff / Hover ground halo
+    const isWanted = mode === 'playing' && questRings.some(q => q.catId === cat.def.id);
+    if (isWanted || cat.buffType || hoveredCat === cat) {
+      ctx.strokeStyle = isWanted ? '#facc15' : cat.buffType ? (cat.buffType === 'speed' ? '#38bdf8' : cat.buffType === 'magic' ? '#fbbf24' : '#f472b6') : cat.def.accent;
+      ctx.lineWidth = isWanted ? 3.5 : 2.5;
+      ctx.globalAlpha = isWanted ? 0.65 + Math.sin(elapsed * 7) * 0.3 : 0.72;
+      ctx.beginPath();
+      ctx.ellipse(0, 2, 48 * ds, 16 * ds, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // Ground shadow
+    ctx.fillStyle = `rgba(58, 76, 36, ${0.26 * altRatio})`;
+    ctx.beginPath();
+    ctx.ellipse(cat.altitude * 0.08, 3, 42 * ds * altRatio, 13 * ds * altRatio, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 4. Draw Crisp Hand-Drawn Anime Sprite Frame!
+    const fr = frames[frameIdx] || frames[0];
+    const baseDisplayH = 104 * ds * fr.heightRatio;
+    const drawH = baseDisplayH;
+    const drawW = drawH * fr.aspect;
+
+    ctx.save();
+    ctx.translate(cat.x, cat.y - cat.altitude + extraY + turnHopY);
+    ctx.rotate(rot);
+    // Apply subtle 2.5D depth-skew during turn-around
+    ctx.transform(cat.dir * sx * turnScaleX, skewY, 0, sy, 0, 0);
+
+    // Draw sprite with paws locked cleanly to y = 6 (right inside ground shadow center!)
+    ctx.drawImage(fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH);
+
+    // Animated cute pink licking tongue when licking Churu!
+    if (cat.state === 'lick') {
+      const lick = 0.5 + 0.5 * Math.sin(elapsed * 18);
+      ctx.fillStyle = '#fb7185';
+      ctx.strokeStyle = '#9f1239';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(drawW * 0.32 + lick * 5, -drawH * 0.44 + lick * 3, 5.5 + lick * 3.5, 4.0, 0.35, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+
+    // 5. Companion Pink Butterfly hovering near Rose Butterfly Cat's nose during idle!
+    if (cat.def.idleKind === 'noseButterfly' && cat.state === 'idle') {
+      const bx = cat.x + cat.dir * (48 * ds) + Math.cos(elapsed * 3.8) * 10;
+      const by = cat.y - cat.altitude - drawH * 0.72 + Math.sin(elapsed * 5.2) * 7;
+      const flap = 0.4 + 0.6 * Math.abs(Math.sin(elapsed * 16));
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.fillStyle = '#f472b6';
+      ctx.strokeStyle = '#831843';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.ellipse(-5 * flap, -2, 6 * flap, 4.5, -0.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(5 * flap, -2, 6 * flap, 4.5, 0.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6. Floating Label Pill (Quest beacon or Hover) clamped cleanly below top HUD
+    if ((isWanted && cat.state !== 'picked') || (hoveredCat === cat && !draggedCat && !churuMode && mode !== 'title' && mode !== 'ended')) {
+      const labelY = Math.max(70, cat.y - cat.altitude - drawH - 12);
+      ctx.save();
+      ctx.font = '700 12.5px "Segoe UI", "Noto Sans Thai", sans-serif';
+      const txt = isWanted ? `${cat.def.icon} อุ้มลงวงเวท!` : `${cat.def.icon} ${cat.def.name} (♥${cat.hearts})`;
+      const tw = ctx.measureText(txt).width;
+      ctx.fillStyle = isWanted ? '#fef08a' : 'rgba(255,252,244,0.92)';
+      ctx.strokeStyle = isWanted ? '#d97706' : 'rgba(168,139,108,0.45)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(cat.x - tw / 2 - 10, labelY - 12, tw + 20, 24, 12);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#3b2f2f';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(txt, cat.x, labelY);
+      ctx.restore();
+    }
+  }
+
+  function drawParticle(p) {
+    const prog = p.life / p.maxLife;
+    const alpha = Math.sin(prog * Math.PI);
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+
+    if (p.kind === 'ring') {
+      const r = p.size * (0.6 + prog * 1.6);
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 3 * (1 - prog * 0.6);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r, r * 0.36, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (p.kind === 'smoke') {
+      const r = p.size * (0.7 + prog * 1.4);
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 3.2 * (1 - prog * 0.5);
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+    } else if (p.kind === 'bubble') {
+      ctx.fillStyle = 'rgba(224,242,254,0.45)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(0, 0, p.size, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(-p.size * 0.3, -p.size * 0.3, p.size * 0.25, 0, Math.PI * 2); ctx.fill();
+    } else if (p.kind === 'heart') {
+      const s = p.size * 0.14;
+      ctx.scale(s, s);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.moveTo(0, 5);
+      ctx.bezierCurveTo(-12, -5, -8, -15, 0, -6);
+      ctx.bezierCurveTo(8, -15, 12, -5, 0, 5);
+      ctx.fill();
+    } else if (p.kind === 'petal' || p.kind === 'leaf') {
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, p.size, p.size * 0.55, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Sparkle / Star
+      const r = p.size * (1 - prog * 0.35);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        const rad = i % 2 === 0 ? r : r * 0.38;
+        if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+        else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      }
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // --- MAIN 2.5D RENDER ---
+  function renderFrame(dt) {
+    ctx.save();
+    // Subtle screen shake
+    if (screenShake > 0.1) {
+      ctx.translate((Math.random() - 0.5) * screenShake, (Math.random() - 0.5) * screenShake);
+      screenShake *= Math.max(0, 1 - dt * 11);
+    }
+
+    // 1. Hand-drawn Ghibli Watercolor Meadow Background with gentle 2.5D parallax
+    const padX = 24, padY = 14;
+    ctx.drawImage(meadowImg, -padX - panX * 0.6, -padY - panY * 0.45, W + padX * 2, H + padY * 2);
+
+    // 2. Soft diagonal sunbeams
+    const beamGrad = ctx.createLinearGradient(120, 0, 540, 440);
+    beamGrad.addColorStop(0, 'rgba(255, 250, 214, 0.24)');
+    beamGrad.addColorStop(1, 'rgba(255, 250, 214, 0)');
+    ctx.fillStyle = beamGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(420, 0); ctx.lineTo(780, 460); ctx.lineTo(180, 460);
+    ctx.closePath(); ctx.fill();
+
+    // 3. Drifting translucent watercolor sky clouds
+    skyClouds.forEach(c => drawCloud(c.x - panX * 0.35, c.y - panY * 0.25, c.scale, c.alpha));
+
+    // 4. Rainbow Fever soft sky tint
+    if (feverActiveTimer > 0) {
+      const rg = ctx.createLinearGradient(0, 0, W, 0);
+      rg.addColorStop(0, 'rgba(244,114,182,0.12)');
+      rg.addColorStop(0.5, 'rgba(250,204,21,0.12)');
+      rg.addColorStop(1, 'rgba(56,189,248,0.12)');
+      ctx.fillStyle = rg;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // 5. Quest Magic Circles on ground
+    questRings.forEach(drawQuestRing);
+
+    // 6. Y-Sorted 2.5D Entities (Cats, Mice, Shadow Slimes, Star Orbs)
+    const drawList = [];
+    mice.forEach(m => drawList.push({ y: m.y, draw: () => drawMouse(m) }));
+    shadowSlimes.forEach(s => drawList.push({ y: s.y, draw: () => drawShadowSlime(s) }));
+    starOrbs.forEach(o => drawList.push({ y: o.targetY, draw: () => drawStarOrb(o) }));
+    cats.forEach(c => drawList.push({ y: c.state === 'picked' ? H + 100 : c.y + (c.state === 'fly' ? 10 : 0), draw: () => drawCat25D(c) }));
+    drawList.sort((a, b) => a.y - b.y);
+    drawList.forEach(item => item.draw());
+
+    // 7. Storm Clouds & Homing Magic Bolts
+    stormClouds.forEach(drawStormCloud);
+    magicBolts.forEach(b => {
+      ctx.save();
+      const g = ctx.createRadialGradient(b.x, b.y, 2, b.x, b.y, 18);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.45, b.color);
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(b.x, b.y, 18, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    });
+
+    // 8. Particles
+    particles.forEach(drawParticle);
+
+    // 9. Foreground 2.5D Parallax Swaying Wildflowers & Pollen Motes
+    fgFlowers.forEach(f => {
+      const fx = f.x - panX * 1.35;
+      const sway = Math.sin(elapsed * 2.2 + f.phase) * 5;
+      ctx.save();
+      ctx.strokeStyle = '#65a30d';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(fx, f.y + 18);
+      ctx.quadraticCurveTo(fx + sway * 0.5, f.y, fx + sway, f.y - f.h);
+      ctx.stroke();
+      ctx.fillStyle = f.color;
+      ctx.beginPath(); ctx.arc(fx + sway, f.y - f.h, 6.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath(); ctx.arc(fx + sway, f.y - f.h, 2.6, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    });
+
+    pollenMotes.forEach(p => {
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,252,220,0.62)';
+      ctx.beginPath();
+      ctx.arc(p.x - panX * p.depth, p.y - panY * p.depth * 0.6, p.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // 10. Floating Score Popups
     for (let i = floatingTexts.length - 1; i >= 0; i--) {
       const ft = floatingTexts[i];
       ft.life += dt;
       if (ft.life >= ft.maxLife) { floatingTexts.splice(i, 1); continue; }
-      ft.pos.y += ft.vy * dt;
-      ft.vy *= 0.95;
-      const p = projectToOverlay(ft.pos);
-      if (!p.visible) continue;
+      ft.y += ft.vy * dt;
+      ft.vy *= 0.94;
       const prog = ft.life / ft.maxLife;
-      octx.save();
-      octx.globalAlpha = prog < 0.65 ? 1 : (1 - prog) / 0.35;
-      octx.font = `800 ${Math.round(16 * ft.scale)}px "Segoe UI", "Noto Sans Thai", sans-serif`;
-      octx.textAlign = 'center';
-      octx.strokeStyle = 'rgba(255,255,255,0.95)';
-      octx.lineWidth = 4;
-      const py = Math.max(64, p.y);
-      octx.strokeText(ft.text, p.x, py);
-      octx.fillStyle = ft.color;
-      octx.fillText(ft.text, p.x, py);
-      octx.restore();
+      ctx.save();
+      ctx.globalAlpha = prog < 0.65 ? 1 : (1 - prog) / 0.35;
+      ctx.font = `800 ${Math.round(16 * ft.scale)}px "Segoe UI", "Noto Sans Thai", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(255,255,255,0.96)';
+      ctx.lineWidth = 4;
+      ctx.strokeText(ft.text, ft.x, Math.max(66, ft.y));
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, ft.x, Math.max(66, ft.y));
+      ctx.restore();
     }
 
-    // Churu Squeeze Tube Cursor
+    // 11. Interactive Churu Squeeze Tube Cursor
     if (churuMode) {
       const fl = CHURU_FLAVORS[churuFlavor];
       const sq = isSqueezingChuru ? 0.88 : 1.0;
-      octx.save();
-      octx.translate(pointerScreenX, pointerScreenY);
-      octx.rotate(-0.42);
-      octx.fillStyle = fl.cream; octx.strokeStyle = '#d97706'; octx.lineWidth = 1.5;
-      octx.beginPath(); octx.arc(-20, 0, isSqueezingChuru ? 8 + Math.sin(elapsed * 20) * 2 : 5, 0, Math.PI * 2); octx.fill(); octx.stroke();
-      octx.scale(1, sq);
-      octx.fillStyle = fl.tube; octx.strokeStyle = fl.accent; octx.lineWidth = 2.2;
-      octx.beginPath(); octx.roundRect(-14, -13, 66, 26, [4, 8, 8, 4]); octx.fill(); octx.stroke();
-      octx.fillStyle = '#fff'; octx.beginPath(); octx.roundRect(0, -9, 36, 18, 5); octx.fill();
-      octx.fillStyle = fl.accent; octx.font = '800 10px "Segoe UI", sans-serif'; octx.textAlign = 'center'; octx.textBaseline = 'middle';
-      octx.fillText('CHURU', 18, 0);
-      octx.fillStyle = fl.accent; octx.fillRect(48, -13, 6, 26);
-      octx.restore();
+      ctx.save();
+      ctx.translate(pointerX, pointerY);
+      ctx.rotate(-0.42);
+      ctx.fillStyle = fl.cream; ctx.strokeStyle = '#d97706'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(-20, 0, isSqueezingChuru ? 8 + Math.sin(elapsed * 20) * 2 : 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.scale(1, sq);
+      ctx.fillStyle = fl.tube; ctx.strokeStyle = fl.accent; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.roundRect(-14, -13, 66, 26, [4, 8, 8, 4]); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.roundRect(0, -9, 36, 18, 5); ctx.fill();
+      ctx.fillStyle = fl.accent; ctx.font = '800 10px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('CHURU', 18, 0);
+      ctx.fillStyle = fl.accent; ctx.fillRect(48, -13, 6, 26);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // --- POINTER INTERACTIONS ---
+  function getStagePoint(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * W,
+      y: ((e.clientY - rect.top) / rect.height) * H
+    };
+  }
+
+  function pickCatAt(px, py) {
+    // Check front-to-back (highest y first)
+    const sorted = [...cats].sort((a, b) => b.y - a.y);
+    for (const c of sorted) {
+      const ds = getDepthScale(c.y) * c.def.baseScale;
+      const cx = c.x;
+      const cy = c.y - c.altitude - 46 * ds;
+      if (Math.abs(px - cx) < 52 * ds && Math.abs(py - cy) < 56 * ds) return c;
+    }
+    return null;
+  }
+
+  canvas.addEventListener('contextmenu', e => { e.preventDefault(); if (churuMode) setChuruMode(false); });
+
+  canvas.addEventListener('pointerdown', e => {
+    if (mode === 'title' || mode === 'ended') return;
+    const pt = getStagePoint(e);
+    pointerX = pt.x; pointerY = pt.y;
+
+    if (churuMode) {
+      isSqueezingChuru = true;
+      return;
+    }
+
+    // 1. Click Shadow Slime -> nearest 2 cats zap it!
+    const sl = shadowSlimes.find(s => Math.hypot(s.x - pt.x, (s.y - 24) - pt.y) < 48);
+    if (sl) {
+      const casters = [...cats].filter(c => c.state !== 'picked')
+        .sort((a, b) => Math.hypot(a.x - sl.x, a.y - sl.y) - Math.hypot(b.x - sl.x, b.y - sl.y)).slice(0, 2);
+      casters.forEach((c, i) => setTimeout(() => startCatCast(c, false, { kind: 'slime', obj: sl }), i * 100));
+      showToast('#7c3aed', '✨ สั่งน้องแมวยิงเวทมนตร์ใส่สไลม์!', '');
+      return;
+    }
+
+    // 2. Click Mouse -> nearest 2 cats chase & eat!
+    const m = mice.find(item => Math.hypot(item.x - pt.x, (item.y - 12) - pt.y) < 42);
+    if (m) {
+      const hunters = [...cats].filter(c => c.state !== 'picked')
+        .sort((a, b) => Math.hypot(a.x - m.x, a.y - m.y) - Math.hypot(b.x - m.x, b.y - m.y)).slice(0, 2);
+      hunters.forEach(c => startCatChaseMouse(c, m));
+      sound.playSqueak();
+      showToast('#f472b6', '🐭 น้องแมวกำลังวิ่งไล่จับหนู!', '');
+      return;
+    }
+
+    // 3. Click Storm Cloud -> nearest winged cat swoops up!
+    const cl = stormClouds.find(c => Math.hypot(c.x - pt.x, c.y - pt.y) < 62);
+    if (cl) {
+      const flyer = [...cats].filter(c => c.def.canFly && c.state !== 'picked')
+        .sort((a, b) => Math.hypot(a.x - cl.x, a.y - cl.y) - Math.hypot(b.x - cl.x, b.y - cl.y))[0];
+      if (flyer) {
+        startDragonFlight(flyer, cl.x, clamp(cl.y + 240, GROUND_TOP + 40, GROUND_BOT - 40));
+        showToast(flyer.def.accent, `🐉 ${flyer.def.name} บินขึ้นไปปัดเมฆฝน!`, '');
+      }
+      return;
+    }
+
+    // 4. Click Star Orb -> collect!
+    const oIdx = starOrbs.findIndex(o => Math.hypot(o.x - pt.x, o.y - pt.y) < 38);
+    if (oIdx !== -1) {
+      const o = starOrbs[oIdx];
+      burstSparkles(o.x, o.y, '#fde047', 14, 'star', 140);
+      sound.playChime(o.golden ? 1046.5 : 880, 0.085);
+      const near = [...cats].sort((a, b) => Math.hypot(a.x - o.x, a.y - o.targetY) - Math.hypot(b.x - o.x, b.y - o.targetY))[0];
+      addScore(o.golden ? 100 : 50, o.x, o.y - 20, '#d97706', near, '⭐ ');
+      starOrbs.splice(oIdx, 1);
+      return;
+    }
+
+    // 5. Pick up a Cat!
+    const cat = pickCatAt(pt.x, pt.y);
+    if (cat) {
+      draggedCat = cat;
+      dragStart = { x: pt.x, y: pt.y };
+      lastDragX = pt.x;
+      dragMoved = false;
+      cat.state = 'picked';
+      cat.actionTimer = 0;
+      cat.vz = 0;
+      cat.pendulumAngle = 0;
+      cat.pendulumVel = 0;
+      cat.altitude = Math.max(cat.altitude, 42);
+      canvas.style.cursor = 'grabbing';
+      sound.playMeow(cat.def.note);
+      return;
+    }
+
+    // 6. Click meadow -> call nearest 2 cats over!
+    const tx = clamp(pt.x, MARGIN_X, W - MARGIN_X);
+    const ty = clamp(pt.y, GROUND_TOP + 16, GROUND_BOT);
+    spawnParticle({ x: tx, y: ty, size: 18, color: '#fef08a', kind: 'ring', maxLife: 0.5 });
+    const near = [...cats].filter(c => c.state !== 'picked')
+      .sort((a, b) => Math.hypot(a.x - tx, a.y - ty) - Math.hypot(b.x - tx, b.y - ty)).slice(0, 2);
+    near.forEach((c, i) => {
+      const ox = clamp(tx + (i - 0.5) * 86, MARGIN_X, W - MARGIN_X);
+      if (c.def.canFly && Math.random() < 0.45) startDragonFlight(c, ox, ty);
+      else { c.targetX = ox; c.targetY = ty; c.state = 'walk'; }
+    });
+    sound.playChime(783.99, 0.05);
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    const pt = getStagePoint(e);
+    pointerX = pt.x; pointerY = pt.y;
+    const targetPanX = ((pt.x / W) - 0.5) * 28;
+    const targetPanY = ((pt.y / H) - 0.5) * 14;
+    panX = lerp(panX, targetPanX, 0.16);
+    panY = lerp(panY, targetPanY, 0.16);
+
+    if (mode === 'title' || mode === 'ended' || churuMode) return;
+
+    if (draggedCat) {
+      if (Math.hypot(pt.x - dragStart.x, pt.y - dragStart.y) > 8) dragMoved = true;
+      const vx = pt.x - lastDragX;
+      lastDragX = pt.x;
+      draggedCat.x = clamp(pt.x, MARGIN_X, W - MARGIN_X);
+      if (pt.y < GROUND_TOP) {
+        draggedCat.y = GROUND_TOP;
+        draggedCat.altitude = clamp(GROUND_TOP - pt.y + 42, 42, 300);
+      } else {
+        draggedCat.y = clamp(pt.y + 42, GROUND_TOP, GROUND_BOT);
+        draggedCat.altitude = 42;
+      }
+      draggedCat.pendulumVel += clamp(-vx * 0.032, -1.8, 1.8);
+    } else {
+      hoveredCat = pickCatAt(pt.x, pt.y);
+      canvas.style.cursor = hoveredCat ? 'grab' : 'pointer';
+    }
+  });
+
+  function onPointerUp() {
+    isSqueezingChuru = false;
+    if (!draggedCat) return;
+    const cat = draggedCat;
+    draggedCat = null;
+    canvas.style.cursor = hoveredCat ? 'grab' : 'pointer';
+    if (!dragMoved) {
+      cat.altitude = 0;
+      cat.state = 'idle';
+      startCatCast(cat, true, null);
+    } else {
+      if (mode === 'playing') {
+        const rIdx = questRings.findIndex(q => q.catId === cat.def.id && Math.hypot(q.x - cat.x, q.y - cat.y) < 105);
+        if (rIdx !== -1 && cat.altitude < 120) { cat.altitude = 0; completeQuestRing(rIdx, cat); return; }
+      }
+      cat.state = 'falling';
+      cat.vz = 0;
     }
   }
+  window.addEventListener('pointerup', onPointerUp);
 
   // --- START / END / SANDBOX ---
   function startGameRound() {
@@ -1418,7 +1841,7 @@ export function bootGame() {
     spawnQuestRing(); spawnStarOrb(true); spawnMouse(false); spawnShadowSlime();
     questSpawnTimer = 4.5; orbSpawnTimer = 2.8; mouseSpawnTimer = 5.0; slimeSpawnTimer = 8.5; cloudSpawnTimer = 11.0;
     applyModeUI(); sound.playFanfare(1);
-    showToast('#f59e0b', '🎮 เริ่มเกม 3D ทุ่งหญ้าแมวเวทมนตร์!', 'ป้อนแมวเลีย จับหนู ยิงเวทใส่สไลม์ และอุ้มลงวงเวท!');
+    showToast('#f59e0b', '🎮 เริ่มเกม 2.5D ทุ่งหญ้าแมวเวทมนตร์!', 'ป้อนแมวเลีย จับหนู ยิงเวทใส่สไลม์ และอุ้มลงวงเวท!');
   }
 
   function enterSandboxMode() {
@@ -1427,7 +1850,7 @@ export function bootGame() {
     startOverlay.classList.add('hidden'); endOverlay.classList.add('hidden');
     spawnMouse(false);
     applyModeUI();
-    showToast('#059669', '🌿 โหมดเล่นอิสระ 3D (Sandbox)', 'หมุนกล้องด้วยคลิกขวาได้ • ลองป้อน 🐟 แมวเลีย หรือกด 🐉 บินโฉบ!');
+    showToast('#059669', '🌿 โหมดเล่นอิสระ 2.5D (Sandbox)', 'ลองป้อน 🐟 แมวเลีย, กด 🐉 บินโฉบ หรืออุ้มน้องแมวทั้ง 16 ตัว!');
   }
 
   function finishGameRound() {
@@ -1447,206 +1870,12 @@ export function bootGame() {
     sound.playFanfare(6); endOverlay.classList.remove('hidden'); updateHud();
   }
 
-  // --- RAYCAST POINTER INTERACTIONS ---
-  function updatePointer(e) {
-    const rect = renderer.domElement.getBoundingClientRect();
-    pointerScreenX = e.clientX - rect.left;
-    pointerScreenY = e.clientY - rect.top;
-    mouseNormX = (pointerScreenX / rect.width) * 2 - 1;
-    mouseNormY = -(pointerScreenY / rect.height) * 2 + 1;
-    raycaster.setFromCamera({ x: mouseNormX, y: mouseNormY }, camera);
-    if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
-      churuWorldPos.set(
-        THREE.MathUtils.clamp(hitPoint.x, -BOUNDS_X, BOUNDS_X),
-        getTerrainHeight(hitPoint.x, hitPoint.z) + 0.65,
-        THREE.MathUtils.clamp(hitPoint.z, BOUNDS_Z_MIN, BOUNDS_Z_MAX)
-      );
-    }
-  }
-
-  function pickCatFromRay() {
-    const roots = cats.map(c => c.rig.root);
-    const hits = raycaster.intersectObjects(roots, true);
-    if (!hits.length) return null;
-    let obj = hits[0].object;
-    while (obj && !obj.userData.catId) obj = obj.parent;
-    if (!obj) return null;
-    return cats.find(c => c.def.id === obj.userData.catId) || null;
-  }
-
-  renderer.domElement.addEventListener('contextmenu', e => { e.preventDefault(); if (churuMode) setChuruMode(false); });
-
-  renderer.domElement.addEventListener('pointerdown', e => {
-    if (mode === 'title' || mode === 'ended') return;
-    updatePointer(e);
-
-    if (e.button === 2 && !churuMode) {
-      isOrbiting = true;
-      lastDragX = e.clientX;
-      return;
-    }
-
-    if (churuMode) {
-      isSqueezingChuru = true;
-      return;
-    }
-
-    // Check Shadow Slime hit
-    const slimeHits = raycaster.intersectObjects(shadowSlimes.map(s => s.root), true);
-    if (slimeHits.length > 0) {
-      let obj = slimeHits[0].object;
-      while (obj.parent && obj.parent !== scene) obj = obj.parent;
-      const sl = shadowSlimes.find(s => s.root === obj);
-      if (sl) {
-        const casters = [...cats].filter(c => c.state !== 'picked')
-          .sort((a, b) => Math.hypot(a.x - sl.x, a.z - sl.z) - Math.hypot(b.x - sl.x, b.z - sl.z)).slice(0, 2);
-        casters.forEach((c, i) => setTimeout(() => startCatCast(c, false, { kind: 'slime', obj: sl }), i * 110));
-        showToast('#7c3aed', '✨ สั่งน้องแมวยิงเวทมนตร์ใส่สไลม์!', '');
-        return;
-      }
-    }
-
-    // Check Mouse hit
-    const mouseHits = raycaster.intersectObjects(mice.map(m => m.root), true);
-    if (mouseHits.length > 0) {
-      let obj = mouseHits[0].object;
-      while (obj.parent && obj.parent !== scene) obj = obj.parent;
-      const m = mice.find(item => item.root === obj);
-      if (m) {
-        const hunters = [...cats].filter(c => c.state !== 'picked')
-          .sort((a, b) => Math.hypot(a.x - m.x, a.z - m.z) - Math.hypot(b.x - m.x, b.z - m.z)).slice(0, 2);
-        hunters.forEach(c => startCatChaseMouse(c, m));
-        sound.playSqueak();
-        showToast('#f472b6', '🐭 น้องแมวกำลังวิ่งไล่จับหนู!', '');
-        return;
-      }
-    }
-
-    // Check Storm Cloud hit
-    const cloudHits = raycaster.intersectObjects(stormClouds.map(c => c.root), true);
-    if (cloudHits.length > 0) {
-      let obj = cloudHits[0].object;
-      while (obj.parent && obj.parent !== scene) obj = obj.parent;
-      const cl = stormClouds.find(c => c.root === obj);
-      if (cl) {
-        const flyer = [...cats].filter(c => c.def.canFly && c.state !== 'picked')
-          .sort((a, b) => Math.hypot(a.x - cl.x, a.z - cl.z) - Math.hypot(b.x - cl.x, b.z - cl.z))[0];
-        if (flyer) { startDragonFlight(flyer, cl.x, cl.z); showToast(flyer.def.accentHex, `🐉 ${flyer.def.name} บินขึ้นไปปัดเมฆฝน!`, ''); }
-        return;
-      }
-    }
-
-    // Check Star Orb hit
-    const orbHits = raycaster.intersectObjects(starOrbs.map(o => o.root), true);
-    if (orbHits.length > 0) {
-      let obj = orbHits[0].object;
-      while (obj.parent && obj.parent !== scene) obj = obj.parent;
-      const idx = starOrbs.findIndex(o => o.root === obj);
-      if (idx !== -1) {
-        const o = starOrbs[idx];
-        burstSparkles3D(o.x, o.y, o.z, 0xfef08a, 14, 2.8);
-        sound.playChime(o.golden ? 1046.5 : 880, 0.085);
-        const near = [...cats].sort((a, b) => Math.hypot(a.x - o.x, a.z - o.z) - Math.hypot(b.x - o.x, b.z - o.z))[0];
-        addScore(o.golden ? 100 : 50, new THREE.Vector3(o.x, o.y + 0.5, o.z), '#d97706', near, '⭐ ');
-        scene.remove(o.root);
-        starOrbs.splice(idx, 1);
-        return;
-      }
-    }
-
-    // Check Cat pick-up!
-    const cat = pickCatFromRay();
-    if (cat) {
-      draggedCat = cat;
-      dragStartScreen = { x: e.clientX, y: e.clientY };
-      lastDragX = e.clientX;
-      dragMoved = false;
-      cat.state = 'picked';
-      cat.actionTimer = 0;
-      cat.vz = 0;
-      cat.pendulumRoll = 0;
-      cat.pendulumVel = 0;
-      cat.altitude = Math.max(cat.altitude, 0.9);
-      dragVerticalPlane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()).negate(), new THREE.Vector3(cat.x, 1, cat.z));
-      renderer.domElement.style.cursor = 'grabbing';
-      sound.playMeow(cat.def.note);
-      return;
-    }
-
-    // Clicked ground -> call nearest 2 cats over!
-    if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
-      const tx = THREE.MathUtils.clamp(hitPoint.x, -BOUNDS_X, BOUNDS_X);
-      const tz = THREE.MathUtils.clamp(hitPoint.z, BOUNDS_Z_MIN, BOUNDS_Z_MAX);
-      spawn3DParticle(tx, getTerrainHeight(tx, tz) + 0.06, tz, 0, 0.05, 0, 0xfef08a, 2.2, 0.55, true);
-      const near = [...cats].filter(c => c.state !== 'picked')
-        .sort((a, b) => Math.hypot(a.x - tx, a.z - tz) - Math.hypot(b.x - tx, b.z - tz)).slice(0, 2);
-      near.forEach((c, i) => {
-        const ox = THREE.MathUtils.clamp(tx + (i - 0.5) * 1.1, -BOUNDS_X, BOUNDS_X);
-        if (c.def.canFly && Math.random() < 0.45) startDragonFlight(c, ox, tz);
-        else { c.targetX = ox; c.targetZ = tz; c.state = 'walk'; }
-      });
-      sound.playChime(783.99, 0.05);
-    }
-  });
-
-  renderer.domElement.addEventListener('pointermove', e => {
-    updatePointer(e);
-    if (mode === 'title' || mode === 'ended') return;
-
-    if (isOrbiting) {
-      camYawOffset = THREE.MathUtils.clamp(camYawOffset - (e.clientX - lastDragX) * 0.004, -0.55, 0.55);
-      lastDragX = e.clientX;
-      return;
-    }
-    if (churuMode) return;
-
-    if (draggedCat) {
-      if (Math.hypot(e.clientX - dragStartScreen.x, e.clientY - dragStartScreen.y) > 6) dragMoved = true;
-      const vx = e.clientX - lastDragX;
-      lastDragX = e.clientX;
-      if (raycaster.ray.intersectPlane(dragVerticalPlane, hitPoint)) {
-        draggedCat.x = THREE.MathUtils.clamp(hitPoint.x, -BOUNDS_X, BOUNDS_X);
-        draggedCat.z = THREE.MathUtils.clamp(hitPoint.z, BOUNDS_Z_MIN, BOUNDS_Z_MAX);
-        const gy = getTerrainHeight(draggedCat.x, draggedCat.z);
-        draggedCat.altitude = THREE.MathUtils.clamp(hitPoint.y - gy - 0.5, 0.5, 5.2);
-      }
-      draggedCat.pendulumVel += THREE.MathUtils.clamp(-vx * 0.04, -2.0, 2.0);
-    } else {
-      hoveredCat = pickCatFromRay();
-      renderer.domElement.style.cursor = hoveredCat ? 'grab' : 'pointer';
-    }
-  });
-
-  function onPointerUp() {
-    isOrbiting = false;
-    isSqueezingChuru = false;
-    if (!draggedCat) return;
-    const cat = draggedCat;
-    draggedCat = null;
-    renderer.domElement.style.cursor = hoveredCat ? 'grab' : 'pointer';
-    if (!dragMoved) {
-      cat.state = 'idle';
-      startCatCast(cat, true, null);
-    } else {
-      if (mode === 'playing') {
-        const rIdx = questRings.findIndex(q => q.catId === cat.def.id && Math.hypot(q.x - cat.x, q.z - cat.z) < 1.6);
-        if (rIdx !== -1 && cat.altitude < 2.2) { completeQuestRing(rIdx, cat); return; }
-      }
-      cat.state = 'falling';
-      cat.vz = 0;
-    }
-  }
-  window.addEventListener('pointerup', onPointerUp);
-
-  // --- RESIZE ---
+  // --- CANVAS HI-DPI RESIZE ---
   function handleResize() {
-    const w = stage.clientWidth;
-    const h = stage.clientHeight;
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
-    overlayCanvas.width = w;
-    overlayCanvas.height = h;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   handleResize();
   window.addEventListener('resize', handleResize);
@@ -1666,31 +1895,31 @@ export function bootGame() {
 
   flyAllBtn.addEventListener('click', () => {
     let idx = 0;
-    cats.forEach(c => { if (c.def.canFly && c.state !== 'picked') { setTimeout(() => startDragonFlight(c), idx * 120); idx++; } });
-    showToast('#38bdf8', '🐉 แมวมีปีกทั้ง 6 ตัวบินโฉบแบบมังกร 3D!', 'กระพือปีก 2 ข้อต่อ → ร่อนลม → หุบปีกลงจอด');
+    cats.forEach(c => { if (c.def.canFly && c.state !== 'picked') { setTimeout(() => startDragonFlight(c), idx * 110); idx++; } });
+    showToast('#38bdf8', '🐉 แมวมีปีกทั้ง 7 ตัวบินโฉบแบบมังกร 2.5D!', 'กระพือปีก → ร่อนลมเอียงปีก → เบรกเชิดหัวลงจอด');
   });
 
   gatherBtn.addEventListener('click', () => {
     cats.forEach((c, i) => {
       if (c.state === 'picked') return;
       const a = (i / cats.length) * Math.PI * 2;
-      const tx = Math.cos(a) * 3.1;
-      const tz = 0.8 + Math.sin(a) * 2.2;
-      if (c.def.canFly) startDragonFlight(c, tx, tz);
-      else { c.targetX = tx; c.targetZ = tz; c.state = 'walk'; }
+      const tx = W * 0.5 + Math.cos(a) * 260;
+      const ty = 515 + Math.sin(a) * 105;
+      if (c.def.canFly) startDragonFlight(c, tx, ty);
+      else { c.targetX = tx; c.targetY = ty; c.state = 'walk'; }
     });
     sound.playChime(659.25, 0.07, 0); sound.playChime(880, 0.08, 0.08);
   });
 
   allMagicBtn.addEventListener('click', () => {
-    cats.forEach((c, i) => setTimeout(() => startCatCast(c, false, null), i * 70));
-    showToast('#f59e0b', '✨ น้องแมวทั้ง 12 ตัวร่ายพลังเวทมนตร์!', '');
+    cats.forEach((c, i) => setTimeout(() => startCatCast(c, false, null), i * 60));
+    showToast('#f59e0b', '✨ น้องแมวทั้ง 16 ตัวร่ายพลังเวทมนตร์!', '');
   });
 
   spawnWaveBtn.addEventListener('click', () => {
     spawnMouse(Math.random() < 0.4);
     spawnShadowSlime();
-    showToast('#ec4899', '🐭 ปล่อยหนู 3D & 👾 สไลม์เงามืดแล้ว!', 'ดูน้องแมววิ่งไล่จับและยิงเวทใส่ได้เลย!');
+    showToast('#ec4899', '🐭 ปล่อยหนู & 👾 สไลม์เงามืดแล้ว!', 'ดูน้องแมววิ่งไล่จับและยิงเวทใส่ได้เลย!');
   });
 
   fsBtn.addEventListener('click', () => {
@@ -1718,55 +1947,11 @@ export function bootGame() {
       elapsed += dt;
       updateWorld(dt);
       cats.forEach(c => updateCat(c, dt));
-
-      // Soft-body separation between grounded cats so models never stack/clip into each other!
-      for (let i = 0; i < cats.length; i++) {
-        const a = cats[i];
-        if (a.state === 'picked' || a.state === 'fly' || a.altitude > 0.6) continue;
-        for (let j = i + 1; j < cats.length; j++) {
-          const b = cats[j];
-          if (b.state === 'picked' || b.state === 'fly' || b.altitude > 0.6) continue;
-          const dx = b.x - a.x;
-          const dz = b.z - a.z;
-          const d = Math.hypot(dx, dz);
-          const minSep = 1.25;
-          if (d < minSep && d > 0.001) {
-            const push = (minSep - d) * 0.5 * Math.min(1, dt * 6.0);
-            const nx = dx / d;
-            const nz = dz / d;
-            a.x = THREE.MathUtils.clamp(a.x - nx * push, -BOUNDS_X, BOUNDS_X);
-            a.z = THREE.MathUtils.clamp(a.z - nz * push, BOUNDS_Z_MIN, BOUNDS_Z_MAX);
-            b.x = THREE.MathUtils.clamp(b.x + nx * push, -BOUNDS_X, BOUNDS_X);
-            b.z = THREE.MathUtils.clamp(b.z + nz * push, BOUNDS_Z_MIN, BOUNDS_Z_MAX);
-            a.rig.root.position.set(a.x, getTerrainHeight(a.x, a.z), a.z);
-            b.rig.root.position.set(b.x, getTerrainHeight(b.x, b.z), b.z);
-          }
-        }
-      }
     } else if (draggedCat) {
       updateCat(draggedCat, dt);
     }
 
-    // Gentle 3D parallax + right-drag orbit + screen shake
-    const rCam = 14.3;
-    const totalYaw = camYawOffset + mouseNormX * 0.08;
-    const targetX = Math.sin(totalYaw) * rCam;
-    const targetZ = Math.cos(totalYaw) * rCam;
-    const targetY = 4.75 + mouseNormY * 0.35;
-    camera.position.x += (targetX - camera.position.x) * Math.min(1, dt * 4);
-    camera.position.y += (targetY - camera.position.y) * Math.min(1, dt * 4);
-    camera.position.z += (targetZ - camera.position.z) * Math.min(1, dt * 4);
-
-    if (screenShake > 0.01) {
-      camera.position.x += (Math.random() - 0.5) * screenShake;
-      camera.position.y += (Math.random() - 0.5) * screenShake;
-      screenShake *= Math.max(0, 1 - dt * 10);
-    }
-    camera.lookAt(0, 1.35, -0.8);
-
-    renderer.render(scene, camera);
-    render2DOverlay(isPlaying ? dt : dt * 0.25);
-
+    renderFrame(isPlaying ? dt : dt * 0.25);
     requestAnimationFrame(animate);
   }
 
