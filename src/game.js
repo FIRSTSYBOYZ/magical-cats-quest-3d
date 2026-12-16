@@ -1,6 +1,16 @@
 import { CAT_CATALOG, CHURU_FLAVORS } from './catCatalog.js';
 import { loadAllGameAssets } from './spriteProcessor.js';
 import { SoundEngine } from './audio.js';
+import {
+  drawAnimeHandsBack,
+  drawAnimeHandsFront,
+  drawMagicRibbonTrail,
+  drawCastingMagicVfx,
+  drawSwirlWindGust,
+  drawSpeedStreak,
+  drawFeatherParticle,
+  drawPawprint
+} from './animeVfx.js';
 
 const STORAGE_KEY = 'magical_cats_25d_quest_highscore';
 const ROUND_TIME = 90.0;
@@ -73,10 +83,10 @@ export async function bootGame() {
 
   const sound = new SoundEngine();
 
-  // --- LOAD & CHROMA-KEY ALL 16 ANIME SPRITE SHEETS + WATERCOLOR MEADOW ---
+  // --- LOAD & CHROMA-KEY ALL 17 ANIME SPRITE SHEETS + WATERCOLOR MEADOW ---
   const { meadowImg, sheets } = await loadAllGameAssets(CAT_CATALOG, (pct, done, total) => {
     if (loadingBarFill) loadingBarFill.style.width = `${Math.round(pct * 100)}%`;
-    if (loadingText) loadingText.textContent = `กำลังปลุกน้องแมว 2.5D ทั้ง 16 ตัว... (${done}/${total})`;
+    if (loadingText) loadingText.textContent = `กำลังปลุกน้องแมว 2.5D ทั้ง 17 ตัว... (${done}/${total})`;
   });
   if (loadingOverlay) {
     loadingOverlay.classList.add('hidden');
@@ -112,10 +122,11 @@ export async function bootGame() {
 
   // --- PARTICLES & FLOATING POPUPS ---
   const particles = [];
+  const groundMarks = []; // Fading magic pawprints on the grass
   const floatingTexts = [];
 
   function spawnParticle(opts) {
-    if (particles.length > 260) particles.shift();
+    if (particles.length > 320) particles.shift();
     particles.push({
       x: opts.x,
       y: opts.y,
@@ -123,13 +134,19 @@ export async function bootGame() {
       vy: opts.vy || 0,
       size: opts.size || 6,
       color: opts.color || '#fde047',
-      kind: opts.kind || 'sparkle', // sparkle | petal | leaf | bubble | ring | smoke | heart | star | feather | ribbon
+      kind: opts.kind || 'sparkle', // sparkle | petal | leaf | bubble | ring | smoke | heart | star | feather | swirl | streak
+      dir: opts.dir || 1,
       life: 0,
       maxLife: opts.maxLife || 0.9,
       rot: opts.rot ?? Math.random() * Math.PI * 2,
       vrot: opts.vrot ?? (Math.random() - 0.5) * 4,
       gravity: opts.gravity ?? 0
     });
+  }
+
+  function spawnPawprint(x, y, color) {
+    if (groundMarks.length > 60) groundMarks.shift();
+    groundMarks.push({ x, y, color, life: 0, maxLife: 1.25 });
   }
 
   function burstSparkles(x, y, color, count = 12, kind = 'sparkle', speed = 130) {
@@ -145,7 +162,7 @@ export async function bootGame() {
         color,
         kind,
         maxLife: 0.65 + Math.random() * 0.45,
-        gravity: kind === 'petal' || kind === 'leaf' ? 45 : 70
+        gravity: kind === 'petal' || kind === 'leaf' || kind === 'feather' ? 42 : 68
       });
     }
   }
@@ -164,7 +181,7 @@ export async function bootGame() {
     });
   }
 
-  // --- CREATE ALL 16 MAGICAL 2.5D CATS ---
+  // --- CREATE ALL 17 MAGICAL 2.5D ANIME CATS ---
   const cats = CAT_CATALOG.map((def, idx) => ({
     def,
     frames: sheets[def.id],
@@ -172,25 +189,35 @@ export async function bootGame() {
     y: def.home[1] * H,
     altitude: 0,
     vz: 0,
-    dir: idx % 2 === 0 ? 1 : -1, // 1 = facing right (native sprite), -1 = facing left
+    dir: idx % 2 === 0 ? 1 : -1, // 1 = facing right, -1 = facing left
     targetDir: idx % 2 === 0 ? 1 : -1,
-    turnTimer: 0, // >0 while performing non-paper-fold 2.5D arc-hop pivot!
+    turnTimer: 0,
     turnHalfFlipped: false,
     targetX: def.home[0] * W,
     targetY: def.home[1] * H,
     targetAlt: 0,
-    state: 'idle', // idle | walk | chase | fly | pounce | cast | eat | lick | dance | picked | falling
-    stateTimer: 1.2 + (idx % 6) * 0.45,
+    state: 'idle', // idle | walk | run | chase | fly | pounce | cast | eat | lick | dance | picked | falling
+    stateTimer: 1.0 + (idx % 6) * 0.42,
     idleTime: Math.random() * 5,
     actionTimer: 0,
     actionFired: false,
     walkPhase: Math.random() * Math.PI * 2,
+    prevStepIdx: 0,
     breathPhase: Math.random() * Math.PI * 2,
-    // Blink & cute head/ear micro-life
+    // Blink & elastic landing squash
     blinkTimer: 1.6 + Math.random() * 3.2,
     blinkProg: 0,
+    landBounceTimer: 0,
+    // Anime pick-up hands open/release animation (0 = cradling, 0->1 = gracefully opening away!)
+    handsVisible: false,
+    handsOpenProg: 1,
+    handsAnchorX: def.home[0] * W,
+    handsAnchorY: def.home[1] * H,
+    // Silky anime ribbon trail (for running/bounding, flying, casting, dancing!)
+    trail: [],
+    trailSampleTimer: 0,
     // 4-phase Dragon Flight
-    flightStage: 'takeoff', // takeoff | flap | glide | flare
+    flightStage: 'takeoff',
     flightCycle: 0,
     flapCount: 0,
     glideTimer: 0,
@@ -424,6 +451,21 @@ export async function bootGame() {
     }
   }
 
+  function startCatBoundRun(cat, destX, destY) {
+    // Energetic anime bounding gallop (like 00:02 in both reference videos!)
+    cat.state = 'run';
+    cat.targetX = clamp(destX, MARGIN_X, W - MARGIN_X);
+    cat.targetY = clamp(destY, GROUND_TOP + 18, GROUND_BOT);
+    setCatTargetDir(cat, cat.targetX >= cat.x ? 1 : -1);
+    // Initial swirl wind gust behind paws!
+    spawnParticle({
+      x: cat.x - cat.dir * 26, y: cat.y - 10,
+      vx: -cat.dir * 55, vy: -8, size: 15,
+      color: cat.def.rainbowRibbon ? '#c4b5fd' : '#e0f2fe',
+      kind: 'swirl', dir: cat.dir, maxLife: 0.65
+    });
+  }
+
   function startDragonFlight(cat, destX = null, destY = null) {
     if (!cat.def.canFly) return;
     cat.state = 'fly';
@@ -530,20 +572,56 @@ export async function bootGame() {
     feverActiveTimer = 10.0;
     screenShake = 8;
     sound.playFanfare(5);
-    showToast('#ec4899', '🌈 RAINBOW FEVER 2X!', 'น้องแมวทั้ง 16 ตัวร่ายพลังพร้อมกันและคะแนนคูณสอง!');
+    showToast('#ec4899', '🌈 RAINBOW FEVER 2X!', 'น้องแมวทั้ง 17 ตัวปล่อยริบบิ้นสายรุ้งและคะแนนคูณสอง!');
     cats.forEach((c, i) => {
       setTimeout(() => {
         if (c.state !== 'picked') {
           if (c.def.canFly) startDragonFlight(c);
           else startCatCast(c, false, null);
         }
-      }, i * 55);
+      }, i * 50);
     });
     for (let i = 0; i < 4; i++) spawnStarOrb(true);
     updateHud();
   }
 
-  // --- UPDATE CAT AI, TURN-AROUND, FLIGHT & 16 UNIQUE IDLES ---
+  // --- ANIME RIBBON TRAIL SAMPLER ---
+  function updateCatTrail(cat, dt) {
+    // Age existing ribbon points
+    for (let i = cat.trail.length - 1; i >= 0; i--) {
+      cat.trail[i].life -= dt;
+      cat.trail[i].y -= 6 * dt; // Gentle ethereal upward drift
+      if (cat.trail[i].life <= 0) cat.trail.splice(i, 1);
+    }
+
+    const emitTrail =
+      cat.state === 'run' ||
+      cat.state === 'chase' ||
+      cat.state === 'fly' ||
+      cat.state === 'pounce' ||
+      cat.state === 'dance' ||
+      (cat.state === 'cast' && cat.actionTimer > 0.18) ||
+      feverActiveTimer > 0;
+
+    if (emitTrail) {
+      cat.trailSampleTimer -= dt;
+      if (cat.trailSampleTimer <= 0) {
+        cat.trailSampleTimer = 0.028;
+        const ds = getDepthScale(cat.y) * cat.def.baseScale;
+        const tx = cat.x - cat.dir * 26 * ds;
+        const ty = cat.y - cat.altitude - 42 * ds + Math.sin(elapsed * 9 + cat.breathPhase) * 6;
+        cat.trail.push({
+          x: tx,
+          y: ty,
+          life: cat.state === 'fly' || cat.state === 'cast' ? 0.62 : 0.48,
+          widthScale: ds * (cat.state === 'cast' || cat.state === 'fly' ? 1.15 : 0.92)
+        });
+        if (cat.trail.length > 22) cat.trail.shift();
+      }
+    }
+  }
+
+  // --- UPDATE CAT AI, BOUNDING, HANDS, FLIGHT & 17 UNIQUE IDLES ---
   function updateCat(cat, dt) {
     const buffSpd = cat.buffType === 'speed' ? 1.35 : 1.0;
     const feverSpd = feverActiveTimer > 0 ? 1.28 : 1.0;
@@ -552,6 +630,21 @@ export async function bootGame() {
     cat.breathPhase += dt * 3.1;
     if (cat.buffTimer > 0) { cat.buffTimer -= dt; if (cat.buffTimer <= 0) cat.buffType = null; }
     if (cat.lickCooldown > 0) cat.lickCooldown = Math.max(0, cat.lickCooldown - dt);
+    if (cat.landBounceTimer > 0) cat.landBounceTimer = Math.max(0, cat.landBounceTimer - dt);
+
+    // Anime release-hands graceful opening animation (00:01 of Video 2!)
+    if (cat.state === 'picked') {
+      cat.handsVisible = true;
+      cat.handsOpenProg = Math.max(0, cat.handsOpenProg - dt * 7.5);
+      cat.handsAnchorX = cat.x;
+      cat.handsAnchorY = cat.y - cat.altitude;
+    } else if (cat.handsVisible) {
+      cat.handsOpenProg += dt * 2.8;
+      if (cat.handsOpenProg >= 1) {
+        cat.handsVisible = false;
+        cat.handsOpenProg = 1;
+      }
+    }
 
     // Natural eye-blink cycle
     cat.blinkTimer -= dt;
@@ -574,10 +667,12 @@ export async function bootGame() {
       cat.dir = cat.targetDir;
     }
 
+    updateCatTrail(cat, dt);
+
     // CHURU MAGNET & LICKING
     if (churuMode && cat.state !== 'picked' && cat.state !== 'fly' && cat.state !== 'falling') {
       const dist = Math.hypot(pointerX - cat.x, pointerY - cat.y);
-      if (dist < 135 && isSqueezingChuru) {
+      if (dist < 138 && isSqueezingChuru) {
         cat.state = 'lick';
         setCatTargetDir(cat, pointerX >= cat.x ? 1 : -1);
         if (cat.lickCooldown <= 0) {
@@ -590,13 +685,13 @@ export async function bootGame() {
           addScore(fl.buff === 'hearts' ? 75 : 50, cat.x, cat.y - 95, '#ec4899', cat, '🐟 แผล็บๆ! ');
         }
         return;
-      } else if (dist < 420 && dist >= 98 && (cat.state === 'idle' || cat.state === 'walk' || cat.state === 'lick')) {
+      } else if (dist < 420 && dist >= 102 && (cat.state === 'idle' || cat.state === 'walk' || cat.state === 'run' || cat.state === 'lick')) {
         const idx = CAT_CATALOG.findIndex(d => d.id === cat.def.id);
         const angle = (idx / CAT_CATALOG.length) * Math.PI * 2;
-        cat.targetX = clamp(pointerX + Math.cos(angle) * 108, MARGIN_X, W - MARGIN_X);
-        cat.targetY = clamp(pointerY + Math.sin(angle) * 66, GROUND_TOP + 20, GROUND_BOT);
-        cat.state = 'walk';
-      } else if (cat.state === 'lick' && (!isSqueezingChuru || dist >= 155)) {
+        cat.targetX = clamp(pointerX + Math.cos(angle) * 116, MARGIN_X, W - MARGIN_X);
+        cat.targetY = clamp(pointerY + Math.sin(angle) * 70, GROUND_TOP + 20, GROUND_BOT);
+        cat.state = dist > 230 ? 'run' : 'walk';
+      } else if (cat.state === 'lick' && (!isSqueezingChuru || dist >= 158)) {
         cat.state = 'idle'; cat.stateTimer = 0.9;
       }
     } else if (cat.state === 'lick') {
@@ -621,7 +716,10 @@ export async function bootGame() {
       cat.actionTimer += dt;
       cat.pendulumVel += (-30 * cat.pendulumAngle - 5.2 * cat.pendulumVel) * dt;
       cat.pendulumAngle = clamp(cat.pendulumAngle + cat.pendulumVel * dt, -0.45, 0.45);
-      // Swoop into Storm Clouds while holding!
+      // Soft feather shed while held (like 00:00 of Video 1!)
+      if (cat.def.shedsFeathers && Math.random() < dt * 1.8) {
+        spawnParticle({ x: cat.x + (Math.random() - 0.5) * 60, y: cat.y - cat.altitude - 60, vx: (Math.random() - 0.5) * 20, vy: 22, size: 7, color: '#ffffff', kind: 'feather', maxLife: 1.5, gravity: 12 });
+      }
       for (let i = stormClouds.length - 1; i >= 0; i--) {
         const cl = stormClouds[i];
         if (Math.hypot(cl.x - cat.x, cl.y - (cat.y - cat.altitude - 50)) < 95) {
@@ -633,6 +731,8 @@ export async function bootGame() {
       cat.altitude += cat.vz * dt;
       if (cat.altitude <= 0) {
         cat.altitude = 0; cat.vz = 0;
+        cat.landBounceTimer = 0.28; // Cushioned elastic landing squash!
+        spawnParticle({ x: cat.x, y: cat.y, size: 18, color: '#ffffff', kind: 'ring', maxLife: 0.42 });
         if (mode === 'playing') {
           const rIdx = questRings.findIndex(q => q.catId === cat.def.id && Math.hypot(q.x - cat.x, q.y - cat.y) < 96);
           if (rIdx !== -1) { completeQuestRing(rIdx, cat); return; }
@@ -646,9 +746,14 @@ export async function bootGame() {
       }
     } else if (cat.state === 'cast') {
       cat.actionTimer += dt;
-      if (cat.actionTimer >= 0.30 && !cat.actionFired) {
+      if (cat.actionTimer >= 0.28 && !cat.actionFired) {
         cat.actionFired = true;
-        burstSparkles(cat.x + cat.dir * 20, cat.y - 62, cat.def.accent, 14, 'sparkle', 145);
+        burstSparkles(cat.x + cat.dir * 16, cat.y - 68, cat.def.accent, 16, 'star', 155);
+        if (cat.def.rainbowRibbon || feverActiveTimer > 0) {
+          ['#f472b6', '#fde047', '#6ee7b7', '#93c5fd'].forEach(col => {
+            spawnParticle({ x: cat.x + (Math.random() - 0.5) * 44, y: cat.y - 54, vx: (Math.random() - 0.5) * 90, vy: -50 - Math.random() * 60, size: 6.5, color: col, kind: 'star', maxLife: 1.0 });
+          });
+        }
         sound.playChime(cat.def.note, 0.08, 0);
         sound.playChime(cat.def.note * 1.25, 0.06, 0.08);
         let tgt = cat.spellTarget;
@@ -664,20 +769,27 @@ export async function bootGame() {
           fireMagicBolt(cat, tgt.obj, tgt.kind);
         }
       }
-      if (cat.actionTimer >= 1.25) { cat.spellTarget = null; cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.8 + Math.random() * 2.4; }
+      if (cat.actionTimer >= 1.38) {
+        cat.spellTarget = null;
+        cat.landBounceTimer = 0.22;
+        cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.8 + Math.random() * 2.4;
+      }
     } else if (cat.state === 'pounce') {
       cat.actionTimer += dt;
       const m = mice.find(item => item.id === cat.chaseTargetId);
-      if (cat.actionTimer >= 0.25) {
-        if (!cat.actionFired) { cat.actionFired = true; cat.vz = 340; }
+      if (cat.actionTimer >= 0.24) {
+        if (!cat.actionFired) {
+          cat.actionFired = true; cat.vz = 340;
+          spawnParticle({ x: cat.x - cat.dir * 20, y: cat.y - 8, vx: -cat.dir * 45, vy: -6, size: 16, color: '#e0f2fe', kind: 'swirl', dir: cat.dir, maxLife: 0.55 });
+        }
         if (m) {
           const dx = m.x - cat.x, dy = m.y - cat.y, d = Math.hypot(dx, dy);
-          if (d > 10) { cat.x += (dx / d) * Math.min(d, 380 * dt); cat.y += (dy / d) * Math.min(d, 260 * dt); }
+          if (d > 10) { cat.x += (dx / d) * Math.min(d, 385 * dt); cat.y += (dy / d) * Math.min(d, 265 * dt); }
         }
         cat.vz -= 1050 * dt;
         cat.altitude += cat.vz * dt;
         if (cat.altitude <= 0) {
-          cat.altitude = 0; cat.vz = 0;
+          cat.altitude = 0; cat.vz = 0; cat.landBounceTimer = 0.25;
           const hitIdx = mice.findIndex(item => Math.hypot(item.x - cat.x, item.y - cat.y) < 78);
           if (hitIdx !== -1) {
             const caught = mice[hitIdx];
@@ -694,7 +806,7 @@ export async function bootGame() {
       if (cat.actionTimer >= 1.15) startCatDance(cat);
     } else if (cat.state === 'dance') {
       cat.actionTimer += dt;
-      if (cat.actionTimer >= 1.05) { cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.8 + Math.random() * 2.2; }
+      if (cat.actionTimer >= 1.08) { cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 1.8 + Math.random() * 2.2; }
     } else if (cat.state === 'chase') {
       const m = mice.find(item => item.id === cat.chaseTargetId);
       if (!m) { cat.state = 'idle'; cat.stateTimer = 0.6; }
@@ -702,11 +814,17 @@ export async function bootGame() {
         const dx = m.x - cat.x, dy = m.y - cat.y, d = Math.hypot(dx, dy);
         if (d < 110) startCatPounce(cat, m);
         else {
-          const sp = cat.def.speed * 1.72 * spdMul;
+          const sp = cat.def.speed * 1.75 * spdMul;
           cat.x += (dx / d) * Math.min(d, sp * dt);
           cat.y += (dy / d) * Math.min(d, sp * 0.72 * dt);
           setCatTargetDir(cat, dx >= 0 ? 1 : -1);
           cat.walkPhase += dt * 13.5 * spdMul;
+          if (Math.random() < dt * 7.5) {
+            spawnParticle({ x: cat.x - cat.dir * 32, y: cat.y - 26 - Math.random() * 26, vx: -cat.dir * 120, vy: 0, size: 28, color: '#ffffff', kind: 'streak', maxLife: 0.34 });
+          }
+          if (Math.random() < dt * 4.5) {
+            spawnParticle({ x: cat.x - cat.dir * 24, y: cat.y - 8, vx: -cat.dir * 45, vy: -8, size: 13, color: cat.def.rainbowRibbon ? '#c4b5fd' : '#e0f2fe', kind: 'swirl', dir: cat.dir, maxLife: 0.55 });
+          }
         }
       }
     } else if (cat.state === 'fly') {
@@ -729,6 +847,9 @@ export async function bootGame() {
             cat.vz = 320;
             sound.playWingWhoosh();
             spawnParticle({ x: cat.x, y: cat.y - 6, size: 22, color: '#ffffff', kind: 'ring', maxLife: 0.55 });
+            if (cat.def.shedsFeathers) {
+              for (let f = 0; f < 3; f++) spawnParticle({ x: cat.x + (Math.random() - 0.5) * 40, y: cat.y - 36, vx: (Math.random() - 0.5) * 40, vy: -20, size: 7, color: '#ffffff', kind: 'feather', maxLife: 1.4, gravity: 20 });
+            }
           }
           cat.altitude += cat.vz * dt;
           cat.vz -= 250 * dt;
@@ -737,14 +858,14 @@ export async function bootGame() {
       } else if (cat.flightStage === 'flare') {
         cat.altitude -= 175 * dt;
         if (cat.altitude <= 0) {
-          cat.altitude = 0; cat.vz = 0;
+          cat.altitude = 0; cat.vz = 0; cat.landBounceTimer = 0.25;
           spawnParticle({ x: cat.x, y: cat.y - 4, size: 18, color: '#ffffff', kind: 'ring', maxLife: 0.48 });
           cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 2.0 + Math.random() * 2.2;
         }
       } else if (d < 55) {
         cat.flightStage = 'flare'; cat.actionTimer = 0;
       } else {
-        const sp = cat.def.speed * (cat.flightStage === 'glide' ? 1.85 : 1.48) * spdMul;
+        const sp = cat.def.speed * (cat.flightStage === 'glide' ? 1.88 : 1.50) * spdMul;
         cat.x += (dx / d) * Math.min(d, sp * dt);
         cat.y += (dy / d) * Math.min(d, sp * 0.65 * dt);
         setCatTargetDir(cat, dx >= 0 ? 1 : -1);
@@ -753,11 +874,13 @@ export async function bootGame() {
           const prev = cat.flightCycle % 1;
           cat.flightCycle += dt * 2.25;
           const cur = cat.flightCycle % 1;
-          // Power downstroke pulse at 18% of cycle
           if (prev < 0.18 && cur >= 0.18) {
             cat.vz = Math.min(220, (cat.targetAlt - cat.altitude) * 1.45 + 115);
             sound.playWingWhoosh();
             spawnParticle({ x: cat.x, y: cat.y - cat.altitude - 18, size: 18, color: cat.def.wingColor || '#ffffff', kind: 'ring', maxLife: 0.42 });
+            if (cat.def.shedsFeathers) {
+              spawnParticle({ x: cat.x - cat.dir * 20, y: cat.y - cat.altitude - 55, vx: -cat.dir * 30, vy: 18, size: 7, color: '#ffffff', kind: 'feather', maxLife: 1.5, gravity: 15 });
+            }
           }
           cat.vz -= 280 * dt;
           cat.altitude = Math.max(60, cat.altitude + cat.vz * dt);
@@ -771,37 +894,63 @@ export async function bootGame() {
         } else if (cat.flightStage === 'glide') {
           cat.glideTimer -= dt;
           cat.altitude = Math.max(68, cat.altitude - 22 * dt);
-          // Twin silky wingtip air-vortex sparkles!
-          if (Math.random() < 0.65) {
-            const wy = cat.y - cat.altitude - 62;
-            spawnParticle({ x: cat.x - cat.dir * 30, y: wy - 10, vx: -cat.dir * 35, vy: 6, size: 4.5, color: cat.def.wingColor || '#ffffff', kind: 'sparkle', maxLife: 0.45 });
-            spawnParticle({ x: cat.x - cat.dir * 24, y: wy + 8, vx: -cat.dir * 30, vy: 10, size: 4.0, color: cat.def.accent, kind: 'sparkle', maxLife: 0.45 });
+          if (Math.random() < 0.55) {
+            const wy = cat.y - cat.altitude - 60;
+            spawnParticle({ x: cat.x - cat.dir * 32, y: wy - 8, vx: -cat.dir * 35, vy: 6, size: 4.5, color: cat.def.wingColor || '#ffffff', kind: 'sparkle', maxLife: 0.45 });
           }
           if (cat.glideTimer <= 0 || cat.altitude < cat.targetAlt * 0.65) {
             cat.flightStage = 'flap'; cat.flightCycle = 0; cat.flapCount = 0;
           }
         }
       }
-    } else if (cat.state === 'walk') {
+    } else if (cat.state === 'walk' || cat.state === 'run') {
+      const isRun = cat.state === 'run';
       const dx = cat.targetX - cat.x, dy = cat.targetY - cat.y, d = Math.hypot(dx, dy);
-      if (d < 16) {
+      if (d < 18) {
         if (mode === 'playing') {
           const rIdx = questRings.findIndex(q => q.catId === cat.def.id && Math.hypot(q.x - cat.x, q.y - cat.y) < 90);
           if (rIdx !== -1) { completeQuestRing(rIdx, cat); return; }
         }
-        cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 2.6 + Math.random() * 2.8;
+        // Just like Video 1 & 2: sometimes finish a joyful bounding run with a happy magic cast prance!
+        if (isRun && Math.random() < 0.45) {
+          startCatCast(cat, false, null);
+        } else {
+          cat.landBounceTimer = isRun ? 0.22 : 0;
+          cat.state = 'idle'; cat.idleTime = 0; cat.stateTimer = 2.4 + Math.random() * 2.6;
+        }
       } else {
-        const sp = cat.def.speed * spdMul;
+        const sp = cat.def.speed * (isRun ? 1.65 : 1.0) * spdMul;
         cat.x += (dx / d) * Math.min(d, sp * dt);
         cat.y += (dy / d) * Math.min(d, sp * 0.68 * dt);
         setCatTargetDir(cat, dx >= 0 ? 1 : -1);
-        cat.walkPhase += dt * 8.6 * spdMul;
+        cat.walkPhase += dt * (isRun ? 12.8 : 8.6) * spdMul;
+
+        // Footstep pawprints & anime shedding feathers / speed streaks / wind swirls!
+        const stepIdx = Math.floor(cat.walkPhase);
+        if (stepIdx !== cat.prevStepIdx) {
+          cat.prevStepIdx = stepIdx;
+          if (stepIdx % 2 === 0) spawnPawprint(cat.x - cat.dir * 8, cat.y + 2, cat.def.accent);
+          if (cat.def.shedsFeathers && Math.random() < (isRun ? 0.55 : 0.22)) {
+            spawnParticle({ x: cat.x - cat.dir * 16, y: cat.y - 60, vx: -cat.dir * 26, vy: 12, size: 6.5, color: '#ffffff', kind: 'feather', maxLife: 1.4, gravity: 14 });
+          }
+        }
+        if (isRun) {
+          if (Math.random() < dt * 7.5) {
+            spawnParticle({ x: cat.x - cat.dir * 34, y: cat.y - 24 - Math.random() * 32, vx: -cat.dir * 125, vy: 0, size: 30, color: '#ffffff', kind: 'streak', maxLife: 0.34 });
+          }
+          if (Math.random() < dt * 4.5) {
+            spawnParticle({ x: cat.x - cat.dir * 26, y: cat.y - 8, vx: -cat.dir * 48, vy: -6, size: 13.5, color: cat.def.rainbowRibbon ? '#c4b5fd' : '#e0f2fe', kind: 'swirl', dir: cat.dir, maxLife: 0.55 });
+          }
+        }
       }
     } else {
-      // 16 UNIQUE SIGNATURE IDLE ANIMATIONS + CUSTOM AMBIENT PARTICLES!
+      // 17 UNIQUE SIGNATURE IDLE ANIMATIONS + CUSTOM AMBIENT PARTICLES!
       cat.idleTime += dt;
       const topY = cat.y - 76 * getDepthScale(cat.y);
       switch (cat.def.idleKind) {
+        case 'rainbowPrance':
+          if (Math.random() < dt * 2.8) spawnParticle({ x: cat.x + (Math.random() - 0.5) * 52, y: topY + 12, vx: (Math.random() - 0.5) * 32, vy: -24, size: 5.5, color: ['#f472b6', '#fde047', '#6ee7b7', '#93c5fd'][Math.floor(Math.random() * 4)], kind: 'star', maxLife: 1.1 });
+          break;
         case 'flowerBloom':
           if (Math.random() < dt * 2.2) spawnParticle({ x: cat.x + cat.dir * 8, y: topY - 12, vx: (Math.random() - 0.5) * 28, vy: -22, size: 4.5, color: '#fde047', kind: 'sparkle', maxLife: 1.1 });
           break;
@@ -842,7 +991,7 @@ export async function bootGame() {
           if (Math.random() < dt * 2.0) spawnParticle({ x: cat.x + (Math.random() - 0.5) * 36, y: topY + 12, vx: (Math.random() - 0.5) * 18, vy: -18, size: 5.2, color: '#bbf7d0', kind: 'petal', maxLife: 1.2 });
           break;
         case 'cloudBounce':
-          if (Math.random() < dt * 1.8) spawnParticle({ x: cat.x + (Math.random() - 0.5) * 44, y: cat.y - 10, vx: (Math.random() - 0.5) * 16, vy: -14, size: 7.0, color: '#ffffff', kind: 'bubble', maxLife: 1.0 });
+          if (Math.random() < dt * 1.8) spawnParticle({ x: cat.x + (Math.random() - 0.5) * 44, y: topY + 16, vx: (Math.random() - 0.5) * 16, vy: 12, size: 6.5, color: '#ffffff', kind: 'feather', maxLife: 1.3, gravity: 10 });
           break;
         case 'bubbleJuggle':
           if (Math.random() < dt * 2.2) spawnParticle({ x: cat.x + cat.dir * 26, y: topY + 10, vx: (Math.random() - 0.5) * 14, vy: -32, size: 7.5, color: '#a5f3fc', kind: 'bubble', maxLife: 1.35 });
@@ -859,12 +1008,15 @@ export async function bootGame() {
           else if (cat.def.canFly && stormClouds.length > 0 && Math.random() < 0.55) startDragonFlight(cat, stormClouds[0].x, clamp(stormClouds[0].y + 240, GROUND_TOP + 40, GROUND_BOT - 40));
           else {
             const r = Math.random();
-            if (cat.def.canFly && r < 0.34) startDragonFlight(cat);
-            else if (r < 0.80) {
+            if (cat.def.canFly && r < 0.30) startDragonFlight(cat);
+            else if (r < 0.62) {
+              // Joyful anime bounding run with ribbon trail (00:02 of both videos!)
+              startCatBoundRun(cat, MARGIN_X + 40 + Math.random() * (W - (MARGIN_X + 40) * 2), GROUND_TOP + 22 + Math.random() * (GROUND_BOT - GROUND_TOP - 32));
+            } else if (r < 0.84) {
               cat.targetX = MARGIN_X + 30 + Math.random() * (W - (MARGIN_X + 30) * 2);
               cat.targetY = GROUND_TOP + 22 + Math.random() * (GROUND_BOT - GROUND_TOP - 32);
               cat.state = 'walk';
-            } else if (r < 0.92) startCatCast(cat, false, null);
+            } else if (r < 0.94) startCatCast(cat, false, null);
             else startCatDance(cat);
           }
         }
@@ -887,7 +1039,7 @@ export async function bootGame() {
       if (p.x > W + 20) p.x = -20;
     });
 
-    // Soft-body separation between grounded cats so all 16 stay crisp & readable
+    // Soft-body separation between grounded cats so all 17 stay crisp & readable
     for (let i = 0; i < cats.length; i++) {
       const a = cats[i];
       if (a.state === 'picked' || a.state === 'fly' || a.altitude > 24) continue;
@@ -897,7 +1049,7 @@ export async function bootGame() {
         const dx = b.x - a.x;
         const dy = (b.y - a.y) * 1.55;
         const d = Math.hypot(dx, dy);
-        const minSep = 88;
+        const minSep = 86;
         if (d < minSep && d > 0.1) {
           const push = (minSep - d) * 0.5 * Math.min(1, dt * 5.2);
           const nx = dx / d;
@@ -908,6 +1060,12 @@ export async function bootGame() {
           b.y = clamp(b.y + (ny / 1.55) * push, GROUND_TOP, GROUND_BOT);
         }
       }
+    }
+
+    // Ground pawprints
+    for (let i = groundMarks.length - 1; i >= 0; i--) {
+      groundMarks[i].life += dt;
+      if (groundMarks[i].life >= groundMarks[i].maxLife) groundMarks.splice(i, 1);
     }
 
     // Particles
@@ -1030,7 +1188,7 @@ export async function bootGame() {
     updateHud();
   }
 
-  // --- DRAWING HELPERS (HAND-DRAWN STORYBOOK 2.5D STYLE) ---
+  // --- DRAWING HELPERS ---
   function drawCloud(x, y, s, alpha) {
     ctx.save();
     ctx.translate(x, y);
@@ -1039,9 +1197,7 @@ export async function bootGame() {
     ctx.fillStyle = '#ffffff';
     const puffs = [[0, 0, 30], [-28, 7, 22], [28, 6, 24], [10, -10, 22], [-10, -7, 19]];
     for (const [px, py, r] of puffs) {
-      ctx.beginPath();
-      ctx.arc(px, py, r, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
     }
     ctx.restore();
   }
@@ -1054,8 +1210,6 @@ export async function bootGame() {
 
     ctx.save();
     ctx.translate(q.x, q.y);
-
-    // Soft light pillar
     const grad = ctx.createLinearGradient(0, -110 * ds, 0, 0);
     grad.addColorStop(0, 'rgba(255,255,255,0)');
     grad.addColorStop(1, matched ? 'rgba(250,204,21,0.34)' : 'rgba(255,250,235,0.28)');
@@ -1065,22 +1219,16 @@ export async function bootGame() {
     ctx.rect(-rx * 0.9, -110 * ds, rx * 1.8, 110 * ds);
     ctx.fill();
 
-    // Glowing outer & inner magic circle
     ctx.strokeStyle = matched ? '#facc15' : q.catDef.accent;
     ctx.lineWidth = matched ? 4 : 3;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, rx * pulse, ry * pulse, 0, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(0, 0, rx * pulse, ry * pulse, 0, 0, Math.PI * 2); ctx.stroke();
 
     ctx.setLineDash([7, 6]);
     ctx.lineDashOffset = -elapsed * 26;
     ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, rx * 0.72, ry * 0.72, 0, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(0, 0, rx * 0.72, ry * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
     ctx.setLineDash([]);
 
-    // Label pill
     ctx.font = '800 13px "Segoe UI", "Noto Sans Thai", sans-serif';
     const txt = matched ? 'ปล่อยลงตรงนี้! ✨' : `วาง ${q.catDef.icon} ${q.catDef.name.replace('น้องแมว', '')}`;
     const tw = ctx.measureText(txt).width;
@@ -1088,9 +1236,7 @@ export async function bootGame() {
     ctx.fillStyle = matched ? '#fef08a' : 'rgba(255,252,244,0.94)';
     ctx.strokeStyle = q.catDef.accent;
     ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(-tw / 2 - 11, ly - 13, tw + 22, 26, 13);
-    ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(-tw / 2 - 11, ly - 13, tw + 22, 26, 13); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#3b2f2f';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(txt, 0, ly);
@@ -1102,22 +1248,17 @@ export async function bootGame() {
     const bob = o.landed ? Math.sin(elapsed * 4.5 + o.id) * 6 : 0;
     const y = o.y + bob;
     ctx.save();
-    // Ground shadow
     ctx.fillStyle = 'rgba(80,100,50,0.18)';
-    ctx.beginPath();
-    ctx.ellipse(o.x, o.targetY + 12, 16 * ds, 6 * ds, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.ellipse(o.x, o.targetY + 12, 16 * ds, 6 * ds, 0, 0, Math.PI * 2); ctx.fill();
 
     ctx.translate(o.x, y);
     const r = (o.golden ? 17 : 13) * ds;
-    // Glow halo
     const g = ctx.createRadialGradient(0, 0, 2, 0, 0, r * 1.9);
     g.addColorStop(0, o.golden ? 'rgba(254,240,138,0.85)' : 'rgba(249,168,212,0.8)');
     g.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2); ctx.fill();
 
-    // 4-point storybook star
     ctx.rotate(elapsed * 1.8);
     ctx.fillStyle = o.golden ? '#fde047' : '#f9a8d4';
     ctx.strokeStyle = '#92400e';
@@ -1138,39 +1279,24 @@ export async function bootGame() {
     const hop = Math.abs(Math.sin(m.phase)) * 6 * ds;
     ctx.save();
     ctx.translate(m.x, m.y);
-    // Shadow
     ctx.fillStyle = 'rgba(65,85,42,0.22)';
-    ctx.beginPath();
-    ctx.ellipse(0, 2, 20 * ds, 7 * ds, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.ellipse(0, 2, 20 * ds, 7 * ds, 0, 0, Math.PI * 2); ctx.fill();
 
     ctx.translate(0, -10 * ds - hop);
     ctx.scale(m.dir * ds, ds);
 
-    // Wiggling pink tail
-    ctx.strokeStyle = '#f472b6';
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(-16, 2);
-    ctx.quadraticCurveTo(-30, -4 + Math.sin(m.phase) * 8, -36, -8);
-    ctx.stroke();
+    ctx.strokeStyle = '#f472b6'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-16, 2); ctx.quadraticCurveTo(-30, -4 + Math.sin(m.phase) * 8, -36, -8); ctx.stroke();
 
-    // Body (hand-drawn warm ink outline)
     ctx.fillStyle = m.golden ? '#fef08a' : '#e2e8f0';
-    ctx.strokeStyle = '#5c4338';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 18, 12, 0, 0, Math.PI * 2);
-    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#5c4338'; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.ellipse(0, 0, 18, 12, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
-    // Round ear
     ctx.fillStyle = m.golden ? '#fde047' : '#cbd5e1';
     ctx.beginPath(); ctx.arc(8, -11, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#fbcfe8';
     ctx.beginPath(); ctx.arc(8.5, -11, 4, 0, Math.PI * 2); ctx.fill();
 
-    // Eye & pink nose
     ctx.fillStyle = '#291d1a';
     ctx.beginPath(); ctx.arc(11, -2, 2.3, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#f472b6';
@@ -1187,33 +1313,24 @@ export async function bootGame() {
     ctx.save();
     ctx.translate(s.x, s.y);
     ctx.fillStyle = 'rgba(45,20,70,0.28)';
-    ctx.beginPath();
-    ctx.ellipse(0, 3, 30 * ds * (1 - bounce * 0.2), 10 * ds, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.ellipse(0, 3, 30 * ds * (1 - bounce * 0.2), 10 * ds, 0, 0, Math.PI * 2); ctx.fill();
 
     ctx.translate(0, -bounce * 34 * ds);
     ctx.scale(ds * sx, ds * sy);
 
-    // Watercolor shadow slime blob
     const g = ctx.createRadialGradient(-8, -28, 6, 0, -18, 36);
     g.addColorStop(0, s.hitFlash > 0.2 ? '#f472b6' : '#8b5cf6');
     g.addColorStop(1, s.hitFlash > 0.2 ? '#db2777' : '#4c1d95');
-    ctx.fillStyle = g;
-    ctx.strokeStyle = '#2e1065';
-    ctx.lineWidth = 2.8;
+    ctx.fillStyle = g; ctx.strokeStyle = '#2e1065'; ctx.lineWidth = 2.8;
     ctx.beginPath();
-    ctx.moveTo(-28, 0);
-    ctx.quadraticCurveTo(-30, -38, 0, -40);
-    ctx.quadraticCurveTo(30, -38, 28, 0);
-    ctx.quadraticCurveTo(0, 6, -28, 0);
+    ctx.moveTo(-28, 0); ctx.quadraticCurveTo(-30, -38, 0, -40);
+    ctx.quadraticCurveTo(30, -38, 28, 0); ctx.quadraticCurveTo(0, 6, -28, 0);
     ctx.fill(); ctx.stroke();
 
-    // Glowing mischievous eyes
     ctx.fillStyle = '#fde047';
     ctx.beginPath(); ctx.ellipse(-9, -20, 4.5, 5.5, -0.15, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.ellipse(9, -20, 4.5, 5.5, 0.15, 0, Math.PI * 2); ctx.fill();
 
-    // HP dots
     for (let i = 0; i < s.maxHp; i++) {
       ctx.fillStyle = i < s.hp ? '#f43f5e' : 'rgba(255,255,255,0.35)';
       ctx.beginPath(); ctx.arc((i - 0.5) * 12, -50, 4, 0, Math.PI * 2); ctx.fill();
@@ -1226,47 +1343,44 @@ export async function bootGame() {
     const puffs = [[0, 0, 30], [-28, 8, 22], [28, 8, 23], [10, -10, 22], [-10, -7, 19]];
     ctx.save();
     ctx.translate(cl.x, cl.y + bob);
-    // Clean outline pass (outer slightly larger circles)
     ctx.fillStyle = '#334155';
-    for (const [px, py, r] of puffs) {
-      ctx.beginPath(); ctx.arc(px, py, r + 3, 0, Math.PI * 2); ctx.fill();
-    }
-    // Clean slate interior pass (zero inner stroke seams!)
+    for (const [px, py, r] of puffs) { ctx.beginPath(); ctx.arc(px, py, r + 3, 0, Math.PI * 2); ctx.fill(); }
     ctx.fillStyle = '#64748b';
-    for (const [px, py, r] of puffs) {
-      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
-    }
-    // Soft highlight top
+    for (const [px, py, r] of puffs) { ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill(); }
     ctx.fillStyle = 'rgba(203, 213, 225, 0.35)';
     ctx.beginPath(); ctx.arc(-6, -12, 13, 0, Math.PI * 2); ctx.fill();
 
-    // Cute yellow lightning spark
-    ctx.fillStyle = '#facc15';
-    ctx.strokeStyle = '#a16207';
-    ctx.lineWidth = 1.6;
+    ctx.fillStyle = '#facc15'; ctx.strokeStyle = '#a16207'; ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(2, 16); ctx.lineTo(-8, 34); ctx.lineTo(0, 34); ctx.lineTo(-4, 48); ctx.lineTo(10, 28); ctx.lineTo(2, 28);
     ctx.closePath(); ctx.fill(); ctx.stroke();
     ctx.restore();
   }
 
-  // --- DRAW A 2.5D HAND-DRAWN CAT WITH ZERO PAPER-FOLD, FULL LEGS & SIGNATURE EFFECTS ---
+  // --- DRAW A 2.5D ANIME CAT WITH HANDS, RIBBON TRAILS, SUB-FRAME MOTION BLEND & CAST HELIX ---
   function drawCat25D(cat) {
     const ds = getDepthScale(cat.y) * cat.def.baseScale;
     const frames = cat.frames;
+    const isRainbow = Boolean(cat.def.rainbowRibbon || feverActiveTimer > 0);
 
-    // 1. Choose exact sprite frame (0..7) from the 8-frame hand-drawn sheet!
+    // 0. Draw continuous silky anime magic/speed ribbon trail BEHIND the cat!
+    if (cat.trail.length >= 3) {
+      drawMagicRibbonTrail(ctx, cat.trail, cat.def.accent, isRainbow, elapsed);
+    }
+
+    // 1. Choose exact sprite frame (0..7) + optional sub-frame blend for ultra-fluid anime motion!
     let frameIdx = 0;
+    let blendFrameIdx = -1;
+    let blendAlpha = 0;
     let rot = 0;
     let extraY = 0;
     let sx = 1;
     let sy = 1;
     let skewY = 0;
-
     const breath = Math.sin(cat.breathPhase);
 
     if (cat.state === 'picked') {
-      frameIdx = cat.actionTimer > 0.75 ? 7 : 6; // Surprised 'o' -> Happy smiling '^ ^'!
+      frameIdx = cat.actionTimer > 0.72 ? 7 : 6;
       rot = cat.pendulumAngle;
       sx = 0.98 + breath * 0.02;
       sy = 1.02 - breath * 0.02;
@@ -1282,30 +1396,49 @@ export async function bootGame() {
         frameIdx = 5;
         rot = -cat.dir * 0.14;
       } else if (cat.flightStage === 'glide') {
-        frameIdx = 3; // Spread-wing joyful soaring pose
+        frameIdx = 3;
         rot = Math.sin(elapsed * 3.2 + cat.breathPhase) * 0.10 - cat.dir * 0.06;
         extraY = Math.sin(elapsed * 4.0 + cat.breathPhase) * 5;
       } else {
-        // Asymmetric Dragon Wingbeat: 35% fast downstroke (0->1->2) / 65% recovery upstroke (3->0)
         const p = cat.flightCycle % 1;
         frameIdx = p < 0.18 ? 1 : p < 0.35 ? 2 : p < 0.68 ? 3 : 0;
         rot = -cat.dir * (0.14 - (p < 0.35 ? p * 0.3 : 0.06));
         sy = p < 0.35 ? 1.05 : 0.96;
       }
-    } else if (cat.state === 'walk' || cat.state === 'chase') {
-      frameIdx = Math.floor(cat.walkPhase) % 4;
-      extraY = -Math.abs(Math.sin(cat.walkPhase * Math.PI * 0.5)) * (cat.state === 'chase' ? 8 : 4);
-      rot = Math.sin(cat.walkPhase * Math.PI * 0.5) * 0.035;
+    } else if (cat.state === 'walk' || cat.state === 'run' || cat.state === 'chase') {
+      const isFast = cat.state === 'run' || cat.state === 'chase';
+      const fFloat = cat.walkPhase % 4;
+      frameIdx = Math.floor(fFloat);
+      const frac = fFloat - frameIdx;
+      // Smooth anime motion cross-dissolve during transitions!
+      if (frac > 0.68) {
+        blendFrameIdx = (frameIdx + 1) % 4;
+        blendAlpha = ((frac - 0.68) / 0.32) * 0.28;
+      }
+      const strideArc = Math.abs(Math.sin(cat.walkPhase * Math.PI * 0.5));
+      extraY = -strideArc * (isFast ? 14 : 5) * ds;
+      rot = Math.sin(cat.walkPhase * Math.PI * 0.5) * (isFast ? 0.08 : 0.032) - (isFast ? cat.dir * 0.05 : 0);
+      if (isFast) {
+        sx = 1.05 + strideArc * 0.04;
+        sy = 0.95 - strideArc * 0.03;
+      }
     } else if (cat.state === 'pounce') {
-      frameIdx = cat.actionTimer < 0.25 ? 4 : 3;
-      sx = cat.actionTimer < 0.25 ? 1.12 : 0.94;
-      sy = cat.actionTimer < 0.25 ? 0.86 : 1.08;
-      rot = cat.actionTimer < 0.25 ? 0 : -cat.dir * 0.16;
+      frameIdx = cat.actionTimer < 0.24 ? 4 : 3;
+      sx = cat.actionTimer < 0.24 ? 1.12 : 0.94;
+      sy = cat.actionTimer < 0.24 ? 0.86 : 1.08;
+      rot = cat.actionTimer < 0.24 ? 0 : -cat.dir * 0.16;
     } else if (cat.state === 'cast') {
+      // Exact 00:03 choreography: anticipation crouch -> graceful happy rear-up magic prance!
       frameIdx = cat.actionTimer < 0.18 ? 4 : 5;
-      extraY = cat.actionTimer >= 0.18 ? -Math.sin(Math.min(1, (cat.actionTimer - 0.18) / 0.8) * Math.PI) * 14 : 0;
-      sx = 1 + Math.sin(cat.actionTimer * 12) * 0.03;
-      sy = 1 - Math.sin(cat.actionTimer * 12) * 0.03;
+      if (cat.actionTimer >= 0.18) {
+        const u = Math.min(1, (cat.actionTimer - 0.18) / 0.95);
+        extraY = -Math.sin(u * Math.PI) * 18 * ds;
+        rot = Math.sin(u * Math.PI * 2) * 0.06;
+        sx = 1 + Math.sin(cat.actionTimer * 12) * 0.03;
+        sy = 1 - Math.sin(cat.actionTimer * 12) * 0.03;
+      } else {
+        sx = 1.08; sy = 0.90;
+      }
     } else if (cat.state === 'eat') {
       frameIdx = 4;
       const chew = Math.abs(Math.sin(cat.actionTimer * 16));
@@ -1318,77 +1451,54 @@ export async function bootGame() {
       sy = 0.97 + Math.abs(lickBob) * 0.05;
     } else if (cat.state === 'dance') {
       frameIdx = 5;
-      extraY = -Math.abs(Math.sin(cat.actionTimer * 10)) * 20;
+      extraY = -Math.abs(Math.sin(cat.actionTimer * 10)) * 22;
       rot = Math.sin(cat.actionTimer * 10) * 0.12;
     } else {
-      // IDLE — 16 Unique Signature Idle Motions!
+      // IDLE — 17 Unique Signature Idle Motions!
       const t = cat.idleTime;
       sx = 1 - breath * 0.016;
       sy = 1 + breath * 0.024;
       switch (cat.def.idleKind) {
-        case 'moonNap':
-          frameIdx = 4; // Cozy sleeping curled pose!
-          sy = 0.98 + Math.sin(t * 2.0) * 0.03;
+        case 'rainbowPrance':
+          frameIdx = Math.sin(t * 2.2) > 0.2 ? 3 : 5;
+          extraY = -Math.abs(Math.sin(t * 3.8)) * 7;
           break;
-        case 'bubbleJuggle':
-          frameIdx = 4; // Cozy watching bubble!
-          rot = Math.sin(t * 3.0) * 0.03;
-          break;
-        case 'flowerBloom':
-          frameIdx = Math.sin(t * 1.4) > 0.35 ? 3 : 0;
-          extraY = -Math.max(0, Math.sin(t * 3.2)) * 5;
-          break;
-        case 'constellationGlow':
-          frameIdx = 4; // Mystical sitting gaze!
-          break;
-        case 'sakuraShower':
-          frameIdx = Math.sin(t * 2.2) > 0.25 ? 3 : 0;
-          extraY = -Math.abs(Math.sin(t * 3.6)) * 6;
-          break;
-        case 'starTailSwish':
-          frameIdx = Math.sin(t * 2.6) > 0 ? 4 : 2;
-          rot = Math.sin(t * 4.5) * 0.04;
-          break;
-        case 'noseButterfly':
-          frameIdx = Math.sin(t * 2.0) > 0.2 ? 5 : 4;
-          extraY = -Math.abs(Math.sin(t * 3.2)) * 4;
-          break;
-        case 'leafWhirlwind':
-          frameIdx = Math.sin(t * 2.8) > 0.3 ? 3 : 4;
-          extraY = -Math.abs(Math.sin(t * 4.4)) * 9;
-          break;
-        case 'dandelionBat':
-          frameIdx = Math.sin(t * 1.9) > 0.1 ? 5 : 0;
-          break;
-        case 'dragonSmoke':
-          frameIdx = 4;
-          sy = 1 + Math.max(0, Math.sin(t * 2.4)) * 0.05;
-          break;
-        case 'galaxyOrbit':
-          frameIdx = 4;
-          break;
-        case 'cloudBounce':
-          frameIdx = Math.sin(t * 3.4) > 0 ? 3 : 4;
-          extraY = -Math.abs(Math.sin(t * 3.4)) * 12;
-          break;
-        default:
-          frameIdx = Math.sin(t * 1.5) > 0.45 ? 3 : 0;
-          break;
+        case 'moonNap': frameIdx = 4; sy = 0.98 + Math.sin(t * 2.0) * 0.03; break;
+        case 'bubbleJuggle': frameIdx = 4; rot = Math.sin(t * 3.0) * 0.03; break;
+        case 'flowerBloom': frameIdx = Math.sin(t * 1.4) > 0.35 ? 3 : 0; extraY = -Math.max(0, Math.sin(t * 3.2)) * 5; break;
+        case 'constellationGlow': frameIdx = 4; break;
+        case 'sakuraShower': frameIdx = Math.sin(t * 2.2) > 0.25 ? 3 : 0; extraY = -Math.abs(Math.sin(t * 3.6)) * 6; break;
+        case 'starTailSwish': frameIdx = Math.sin(t * 2.6) > 0 ? 4 : 2; rot = Math.sin(t * 4.5) * 0.04; break;
+        case 'noseButterfly': frameIdx = Math.sin(t * 2.0) > 0.2 ? 5 : 4; extraY = -Math.abs(Math.sin(t * 3.2)) * 4; break;
+        case 'leafWhirlwind': frameIdx = Math.sin(t * 2.8) > 0.3 ? 3 : 4; extraY = -Math.abs(Math.sin(t * 4.4)) * 9; break;
+        case 'dandelionBat': frameIdx = Math.sin(t * 1.9) > 0.1 ? 5 : 0; break;
+        case 'dragonSmoke': frameIdx = 4; sy = 1 + Math.max(0, Math.sin(t * 2.4)) * 0.05; break;
+        case 'galaxyOrbit': frameIdx = 4; break;
+        case 'cloudBounce': frameIdx = Math.sin(t * 3.4) > 0 ? 3 : 4; extraY = -Math.abs(Math.sin(t * 3.4)) * 12; break;
+        default: frameIdx = Math.sin(t * 1.5) > 0.45 ? 3 : 0; break;
       }
+    }
+
+    // Cushioned elastic landing squash-and-stretch!
+    if (cat.landBounceTimer > 0) {
+      const lu = cat.landBounceTimer / 0.28;
+      const sq = Math.sin(lu * Math.PI) * 0.14;
+      sx *= 1 + sq;
+      sy *= 1 - sq;
     }
 
     // 2. Non-paper-fold 2.5D Turn-Around Arc-Hop (scaleX NEVER drops below 0.62!)
     let turnScaleX = 1;
     let turnHopY = 0;
     if (cat.turnTimer > 0) {
-      const u = 1 - cat.turnTimer / 0.16; // 0 -> 1
-      const dip = Math.sin(u * Math.PI);  // peaks at 1 at midpoint
-      turnScaleX = 1 - dip * 0.38;        // minimum 0.62 -> zero flat paper fold!
+      const u = 1 - cat.turnTimer / 0.16;
+      const dip = Math.sin(u * Math.PI);
+      turnScaleX = 1 - dip * 0.38;
       turnHopY = -dip * 9 * ds;
       skewY = (u < 0.5 ? 1 : -1) * dip * 0.075 * cat.dir;
     }
 
-    // Natural subtle blink micro-squash
+    // Subtle natural blink micro-squash
     if (cat.blinkProg > 0 && cat.state !== 'picked') {
       const b = Math.sin(cat.blinkProg * Math.PI);
       sy *= 1 - b * 0.025;
@@ -1400,39 +1510,52 @@ export async function bootGame() {
     ctx.save();
     ctx.translate(cat.x, cat.y);
 
-    // Quest / Buff / Hover ground halo
     const isWanted = mode === 'playing' && questRings.some(q => q.catId === cat.def.id);
     if (isWanted || cat.buffType || hoveredCat === cat) {
       ctx.strokeStyle = isWanted ? '#facc15' : cat.buffType ? (cat.buffType === 'speed' ? '#38bdf8' : cat.buffType === 'magic' ? '#fbbf24' : '#f472b6') : cat.def.accent;
       ctx.lineWidth = isWanted ? 3.5 : 2.5;
       ctx.globalAlpha = isWanted ? 0.65 + Math.sin(elapsed * 7) * 0.3 : 0.72;
-      ctx.beginPath();
-      ctx.ellipse(0, 2, 48 * ds, 16 * ds, 0, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(0, 2, 48 * ds, 16 * ds, 0, 0, Math.PI * 2); ctx.stroke();
       ctx.globalAlpha = 1;
     }
 
-    // Ground shadow
     ctx.fillStyle = `rgba(58, 76, 36, ${0.26 * altRatio})`;
     ctx.beginPath();
     ctx.ellipse(cat.altitude * 0.08, 3, 42 * ds * altRatio, 13 * ds * altRatio, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
-    // 4. Draw Crisp Hand-Drawn Anime Sprite Frame!
+    // 4. Compute Sprite Dimensions & Draw Back Anime Hands if Held/Releasing!
     const fr = frames[frameIdx] || frames[0];
-    const baseDisplayH = 104 * ds * fr.heightRatio;
-    const drawH = baseDisplayH;
+    const drawH = 104 * ds * fr.heightRatio;
     const drawW = drawH * fr.aspect;
+    const drawX = cat.x;
+    const drawY = cat.y - cat.altitude + extraY + turnHopY;
 
+    if (cat.handsVisible) {
+      const hx = cat.state === 'picked' ? drawX : cat.handsAnchorX;
+      const hy = cat.state === 'picked' ? drawY : cat.handsAnchorY;
+      drawAnimeHandsBack(ctx, hx, hy, drawW, drawH, ds, cat.pendulumAngle, cat.handsOpenProg);
+    }
+
+    // 5. Draw Crisp Hand-Drawn Anime Sprite Frame (with subtle sub-frame blend for smooth motion!)
     ctx.save();
-    ctx.translate(cat.x, cat.y - cat.altitude + extraY + turnHopY);
+    ctx.translate(drawX, drawY);
     ctx.rotate(rot);
-    // Apply subtle 2.5D depth-skew during turn-around
     ctx.transform(cat.dir * sx * turnScaleX, skewY, 0, sy, 0, 0);
 
-    // Draw sprite with paws locked cleanly to y = 6 (right inside ground shadow center!)
     ctx.drawImage(fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH);
+
+    if (blendFrameIdx !== -1 && blendAlpha > 0.02) {
+      const bfr = frames[blendFrameIdx];
+      if (bfr) {
+        const bH = 104 * ds * bfr.heightRatio;
+        const bW = bH * bfr.aspect;
+        ctx.globalAlpha = blendAlpha;
+        ctx.drawImage(bfr.canvas, -bW * 0.5, -bH + 6, bW, bH);
+        ctx.globalAlpha = 1;
+      }
+    }
 
     // Animated cute pink licking tongue when licking Churu!
     if (cat.state === 'lick') {
@@ -1446,22 +1569,33 @@ export async function bootGame() {
     }
     ctx.restore();
 
-    // 5. Companion Pink Butterfly hovering near Rose Butterfly Cat's nose during idle!
+    // 6. Front Anime Hands hugging under armpits on Pick-Up & opening gently on Release!
+    if (cat.handsVisible) {
+      const hx = cat.state === 'picked' ? drawX : cat.handsAnchorX;
+      const hy = cat.state === 'picked' ? drawY : cat.handsAnchorY;
+      drawAnimeHandsFront(ctx, hx, hy, drawW, drawH, ds, cat.pendulumAngle, cat.handsOpenProg);
+    }
+
+    // 7. Double-Helix Magic Casting Ribbons (exact 00:03 anime standard!)
+    if (cat.state === 'cast' && cat.actionTimer > 0.14) {
+      const castProg = clamp((cat.actionTimer - 0.14) / 1.15, 0, 1);
+      drawCastingMagicVfx(ctx, cat.x, cat.y - cat.altitude, ds, cat.def.accent, isRainbow, castProg, elapsed);
+    }
+
+    // 8. Companion Pink Butterfly hovering near Rose Butterfly Cat's nose during idle!
     if (cat.def.idleKind === 'noseButterfly' && cat.state === 'idle') {
       const bx = cat.x + cat.dir * (48 * ds) + Math.cos(elapsed * 3.8) * 10;
       const by = cat.y - cat.altitude - drawH * 0.72 + Math.sin(elapsed * 5.2) * 7;
       const flap = 0.4 + 0.6 * Math.abs(Math.sin(elapsed * 16));
       ctx.save();
       ctx.translate(bx, by);
-      ctx.fillStyle = '#f472b6';
-      ctx.strokeStyle = '#831843';
-      ctx.lineWidth = 1.2;
+      ctx.fillStyle = '#f472b6'; ctx.strokeStyle = '#831843'; ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.ellipse(-5 * flap, -2, 6 * flap, 4.5, -0.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       ctx.beginPath(); ctx.ellipse(5 * flap, -2, 6 * flap, 4.5, 0.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       ctx.restore();
     }
 
-    // 6. Floating Label Pill (Quest beacon or Hover) clamped cleanly below top HUD
+    // 9. Floating Label Pill (Quest beacon or Hover) clamped cleanly below top HUD
     if ((isWanted && cat.state !== 'picked') || (hoveredCat === cat && !draggedCat && !churuMode && mode !== 'title' && mode !== 'ended')) {
       const labelY = Math.max(70, cat.y - cat.altitude - drawH - 12);
       ctx.save();
@@ -1471,9 +1605,7 @@ export async function bootGame() {
       ctx.fillStyle = isWanted ? '#fef08a' : 'rgba(255,252,244,0.92)';
       ctx.strokeStyle = isWanted ? '#d97706' : 'rgba(168,139,108,0.45)';
       ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.roundRect(cat.x - tw / 2 - 10, labelY - 12, tw + 20, 24, 12);
-      ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(cat.x - tw / 2 - 10, labelY - 12, tw + 20, 24, 12); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#3b2f2f';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(txt, cat.x, labelY);
@@ -1482,6 +1614,10 @@ export async function bootGame() {
   }
 
   function drawParticle(p) {
+    if (p.kind === 'swirl') { drawSwirlWindGust(ctx, p); return; }
+    if (p.kind === 'streak') { drawSpeedStreak(ctx, p); return; }
+    if (p.kind === 'feather') { drawFeatherParticle(ctx, p); return; }
+
     const prog = p.life / p.maxLife;
     const alpha = Math.sin(prog * Math.PI);
     ctx.save();
@@ -1493,18 +1629,14 @@ export async function bootGame() {
       const r = p.size * (0.6 + prog * 1.6);
       ctx.strokeStyle = p.color;
       ctx.lineWidth = 3 * (1 - prog * 0.6);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, r, r * 0.36, 0, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(0, 0, r, r * 0.36, 0, 0, Math.PI * 2); ctx.stroke();
     } else if (p.kind === 'smoke') {
       const r = p.size * (0.7 + prog * 1.4);
       ctx.strokeStyle = p.color;
       ctx.lineWidth = 3.2 * (1 - prog * 0.5);
       ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
     } else if (p.kind === 'bubble') {
-      ctx.fillStyle = 'rgba(224,242,254,0.45)';
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1.4;
+      ctx.fillStyle = 'rgba(224,242,254,0.45)'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.4;
       ctx.beginPath(); ctx.arc(0, 0, p.size, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#ffffff';
       ctx.beginPath(); ctx.arc(-p.size * 0.3, -p.size * 0.3, p.size * 0.25, 0, Math.PI * 2); ctx.fill();
@@ -1519,11 +1651,8 @@ export async function bootGame() {
       ctx.fill();
     } else if (p.kind === 'petal' || p.kind === 'leaf') {
       ctx.fillStyle = p.color;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, p.size, p.size * 0.55, 0, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.beginPath(); ctx.ellipse(0, 0, p.size, p.size * 0.55, 0, 0, Math.PI * 2); ctx.fill();
     } else {
-      // Sparkle / Star
       const r = p.size * (1 - prog * 0.35);
       ctx.fillStyle = p.color;
       ctx.beginPath();
@@ -1541,7 +1670,6 @@ export async function bootGame() {
   // --- MAIN 2.5D RENDER ---
   function renderFrame(dt) {
     ctx.save();
-    // Subtle screen shake
     if (screenShake > 0.1) {
       ctx.translate((Math.random() - 0.5) * screenShake, (Math.random() - 0.5) * screenShake);
       screenShake *= Math.max(0, 1 - dt * 11);
@@ -1573,7 +1701,8 @@ export async function bootGame() {
       ctx.fillRect(0, 0, W, H);
     }
 
-    // 5. Quest Magic Circles on ground
+    // 5. Fading magic pawprints & Quest Magic Circles on ground
+    groundMarks.forEach(p => drawPawprint(ctx, p));
     questRings.forEach(drawQuestRing);
 
     // 6. Y-Sorted 2.5D Entities (Cats, Mice, Shadow Slimes, Star Orbs)
@@ -1598,7 +1727,7 @@ export async function bootGame() {
       ctx.restore();
     });
 
-    // 8. Particles
+    // 8. Particles (feathers, wind-swirls, speed streaks, stars, bubbles, petals)
     particles.forEach(drawParticle);
 
     // 9. Foreground 2.5D Parallax Swaying Wildflowers & Pollen Motes
@@ -1606,8 +1735,7 @@ export async function bootGame() {
       const fx = f.x - panX * 1.35;
       const sway = Math.sin(elapsed * 2.2 + f.phase) * 5;
       ctx.save();
-      ctx.strokeStyle = '#65a30d';
-      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = '#65a30d'; ctx.lineWidth = 2.4;
       ctx.beginPath();
       ctx.moveTo(fx, f.y + 18);
       ctx.quadraticCurveTo(fx + sway * 0.5, f.y, fx + sway, f.y - f.h);
@@ -1622,9 +1750,7 @@ export async function bootGame() {
     pollenMotes.forEach(p => {
       ctx.save();
       ctx.fillStyle = 'rgba(255,252,220,0.62)';
-      ctx.beginPath();
-      ctx.arc(p.x - panX * p.depth, p.y - panY * p.depth * 0.6, p.r, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x - panX * p.depth, p.y - panY * p.depth * 0.6, p.r, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     });
 
@@ -1680,7 +1806,6 @@ export async function bootGame() {
   }
 
   function pickCatAt(px, py) {
-    // Check front-to-back (highest y first)
     const sorted = [...cats].sort((a, b) => b.y - a.y);
     for (const c of sorted) {
       const ds = getDepthScale(c.y) * c.def.baseScale;
@@ -1703,7 +1828,6 @@ export async function bootGame() {
       return;
     }
 
-    // 1. Click Shadow Slime -> nearest 2 cats zap it!
     const sl = shadowSlimes.find(s => Math.hypot(s.x - pt.x, (s.y - 24) - pt.y) < 48);
     if (sl) {
       const casters = [...cats].filter(c => c.state !== 'picked')
@@ -1713,7 +1837,6 @@ export async function bootGame() {
       return;
     }
 
-    // 2. Click Mouse -> nearest 2 cats chase & eat!
     const m = mice.find(item => Math.hypot(item.x - pt.x, (item.y - 12) - pt.y) < 42);
     if (m) {
       const hunters = [...cats].filter(c => c.state !== 'picked')
@@ -1724,7 +1847,6 @@ export async function bootGame() {
       return;
     }
 
-    // 3. Click Storm Cloud -> nearest winged cat swoops up!
     const cl = stormClouds.find(c => Math.hypot(c.x - pt.x, c.y - pt.y) < 62);
     if (cl) {
       const flyer = [...cats].filter(c => c.def.canFly && c.state !== 'picked')
@@ -1736,7 +1858,6 @@ export async function bootGame() {
       return;
     }
 
-    // 4. Click Star Orb -> collect!
     const oIdx = starOrbs.findIndex(o => Math.hypot(o.x - pt.x, o.y - pt.y) < 38);
     if (oIdx !== -1) {
       const o = starOrbs[oIdx];
@@ -1748,7 +1869,7 @@ export async function bootGame() {
       return;
     }
 
-    // 5. Pick up a Cat!
+    // Pick up a Cat -> Two Anime Hands smoothly cradle under its armpits!
     const cat = pickCatAt(pt.x, pt.y);
     if (cat) {
       draggedCat = cat;
@@ -1760,22 +1881,26 @@ export async function bootGame() {
       cat.vz = 0;
       cat.pendulumAngle = 0;
       cat.pendulumVel = 0;
-      cat.altitude = Math.max(cat.altitude, 42);
+      cat.altitude = Math.max(cat.altitude, 46);
+      cat.handsVisible = true;
+      cat.handsOpenProg = 0.5;
+      cat.handsAnchorX = cat.x;
+      cat.handsAnchorY = cat.y - cat.altitude;
       canvas.style.cursor = 'grabbing';
       sound.playMeow(cat.def.note);
       return;
     }
 
-    // 6. Click meadow -> call nearest 2 cats over!
+    // Click meadow -> call nearest 2 cats bounding joyfully over with ribbon trails!
     const tx = clamp(pt.x, MARGIN_X, W - MARGIN_X);
     const ty = clamp(pt.y, GROUND_TOP + 16, GROUND_BOT);
     spawnParticle({ x: tx, y: ty, size: 18, color: '#fef08a', kind: 'ring', maxLife: 0.5 });
     const near = [...cats].filter(c => c.state !== 'picked')
       .sort((a, b) => Math.hypot(a.x - tx, a.y - ty) - Math.hypot(b.x - tx, b.y - ty)).slice(0, 2);
     near.forEach((c, i) => {
-      const ox = clamp(tx + (i - 0.5) * 86, MARGIN_X, W - MARGIN_X);
-      if (c.def.canFly && Math.random() < 0.45) startDragonFlight(c, ox, ty);
-      else { c.targetX = ox; c.targetY = ty; c.state = 'walk'; }
+      const ox = clamp(tx + (i - 0.5) * 90, MARGIN_X, W - MARGIN_X);
+      if (c.def.canFly && Math.random() < 0.4) startDragonFlight(c, ox, ty);
+      else startCatBoundRun(c, ox, ty);
     });
     sound.playChime(783.99, 0.05);
   });
@@ -1797,10 +1922,10 @@ export async function bootGame() {
       draggedCat.x = clamp(pt.x, MARGIN_X, W - MARGIN_X);
       if (pt.y < GROUND_TOP) {
         draggedCat.y = GROUND_TOP;
-        draggedCat.altitude = clamp(GROUND_TOP - pt.y + 42, 42, 300);
+        draggedCat.altitude = clamp(GROUND_TOP - pt.y + 46, 46, 300);
       } else {
-        draggedCat.y = clamp(pt.y + 42, GROUND_TOP, GROUND_BOT);
-        draggedCat.altitude = 42;
+        draggedCat.y = clamp(pt.y + 46, GROUND_TOP, GROUND_BOT);
+        draggedCat.altitude = 46;
       }
       draggedCat.pendulumVel += clamp(-vx * 0.032, -1.8, 1.8);
     } else {
@@ -1815,6 +1940,8 @@ export async function bootGame() {
     const cat = draggedCat;
     draggedCat = null;
     canvas.style.cursor = hoveredCat ? 'grab' : 'pointer';
+    cat.handsAnchorX = cat.x;
+    cat.handsAnchorY = cat.y - cat.altitude;
     if (!dragMoved) {
       cat.altitude = 0;
       cat.state = 'idle';
@@ -1836,12 +1963,12 @@ export async function bootGame() {
     score = 0; timeLeft = ROUND_TIME; combo = 0; maxCombo = 1; comboTimer = 0;
     defeatedCount = 0; feverCharge = 0; feverActiveTimer = 0;
     clearDynamicEntities();
-    cats.forEach(c => { c.pointsEarned = 0; c.hearts = 1; c.state = 'idle'; c.altitude = 0; c.buffType = null; });
+    cats.forEach(c => { c.pointsEarned = 0; c.hearts = 1; c.state = 'idle'; c.altitude = 0; c.buffType = null; c.trail.length = 0; });
     startOverlay.classList.add('hidden'); endOverlay.classList.add('hidden');
     spawnQuestRing(); spawnStarOrb(true); spawnMouse(false); spawnShadowSlime();
     questSpawnTimer = 4.5; orbSpawnTimer = 2.8; mouseSpawnTimer = 5.0; slimeSpawnTimer = 8.5; cloudSpawnTimer = 11.0;
     applyModeUI(); sound.playFanfare(1);
-    showToast('#f59e0b', '🎮 เริ่มเกม 2.5D ทุ่งหญ้าแมวเวทมนตร์!', 'ป้อนแมวเลีย จับหนู ยิงเวทใส่สไลม์ และอุ้มลงวงเวท!');
+    showToast('#f59e0b', '🎮 เริ่มเกม 2.5D ทุ่งหญ้าแมวเวทมนตร์!', 'ลองอุ้มน้องแมว (มีมืออุ้ม!), วิ่งริบบิ้นสายรุ้ง, ป้อนแมวเลีย และบินโฉบ!');
   }
 
   function enterSandboxMode() {
@@ -1850,7 +1977,7 @@ export async function bootGame() {
     startOverlay.classList.add('hidden'); endOverlay.classList.add('hidden');
     spawnMouse(false);
     applyModeUI();
-    showToast('#059669', '🌿 โหมดเล่นอิสระ 2.5D (Sandbox)', 'ลองป้อน 🐟 แมวเลีย, กด 🐉 บินโฉบ หรืออุ้มน้องแมวทั้ง 16 ตัว!');
+    showToast('#059669', '🌿 โหมดเล่นอิสระ 2.5D (Sandbox)', 'อุ้มน้องแมว, กด ✨ ร่ายเวท, 🐉 บินโฉบ หรือป้อน 🐟 แมวเลียได้เลย!');
   }
 
   function finishGameRound() {
@@ -1895,25 +2022,25 @@ export async function bootGame() {
 
   flyAllBtn.addEventListener('click', () => {
     let idx = 0;
-    cats.forEach(c => { if (c.def.canFly && c.state !== 'picked') { setTimeout(() => startDragonFlight(c), idx * 110); idx++; } });
-    showToast('#38bdf8', '🐉 แมวมีปีกทั้ง 7 ตัวบินโฉบแบบมังกร 2.5D!', 'กระพือปีก → ร่อนลมเอียงปีก → เบรกเชิดหัวลงจอด');
+    cats.forEach(c => { if (c.def.canFly && c.state !== 'picked') { setTimeout(() => startDragonFlight(c), idx * 105); idx++; } });
+    showToast('#38bdf8', '🐉 แมวมีปีกทั้ง 8 ตัวบินโฉบแบบมังกร 2.5D!', 'กระพือปีกโปรยขนนก → ร่อนลมริบบิ้น → เบรกเชิดหัวลงจอด');
   });
 
   gatherBtn.addEventListener('click', () => {
     cats.forEach((c, i) => {
       if (c.state === 'picked') return;
       const a = (i / cats.length) * Math.PI * 2;
-      const tx = W * 0.5 + Math.cos(a) * 260;
-      const ty = 515 + Math.sin(a) * 105;
-      if (c.def.canFly) startDragonFlight(c, tx, ty);
-      else { c.targetX = tx; c.targetY = ty; c.state = 'walk'; }
+      const tx = W * 0.5 + Math.cos(a) * 270;
+      const ty = 515 + Math.sin(a) * 108;
+      if (c.def.canFly && i % 2 === 0) startDragonFlight(c, tx, ty);
+      else startCatBoundRun(c, tx, ty);
     });
     sound.playChime(659.25, 0.07, 0); sound.playChime(880, 0.08, 0.08);
   });
 
   allMagicBtn.addEventListener('click', () => {
-    cats.forEach((c, i) => setTimeout(() => startCatCast(c, false, null), i * 60));
-    showToast('#f59e0b', '✨ น้องแมวทั้ง 16 ตัวร่ายพลังเวทมนตร์!', '');
+    cats.forEach((c, i) => setTimeout(() => startCatCast(c, false, null), i * 55));
+    showToast('#f59e0b', '✨ น้องแมวทั้ง 17 ตัวร่ายพลังริบบิ้นเวทมนตร์!', '');
   });
 
   spawnWaveBtn.addEventListener('click', () => {

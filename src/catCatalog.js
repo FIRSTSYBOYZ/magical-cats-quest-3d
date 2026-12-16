@@ -1,6 +1,25 @@
-// 16 Hand-Drawn Anime 2.5D Magical Cats (All Original Ref + New Close-Up Video Ref!)
+// 17 Hand-Drawn Anime 2.5D Magical Cats (Original Ref + Close-Up Video + Anime Motion Ref!)
 export const CAT_CATALOG = [
-  // --- From New Close-Up Reference Video ---
+  // --- Star of the New Anime Casting Reference Video ---
+  {
+    id: 'rainbowCrown',
+    name: 'น้องแมวมงกุฎสายรุ้ง',
+    icon: '👑',
+    power: 'ริบบิ้นเวทมนตร์สายรุ้ง',
+    sheet: './assets/cat_rainbow_crown.jpg',
+    accent: '#ec4899',
+    particle: '#fbcfe8',
+    note: 880.0,
+    canFly: true,
+    rainbowRibbon: true,
+    wingColor: '#fbcfe8',
+    speed: 158,
+    baseScale: 1.02,
+    home: [0.50, 0.70],
+    idleKind: 'rainbowPrance'
+  },
+
+  // --- From Close-Up Reference Video ---
   {
     id: 'sprout',
     name: 'น้องแมวหน่อดอกไม้สีทอง',
@@ -11,7 +30,7 @@ export const CAT_CATALOG = [
     particle: '#fde047',
     note: 523.25,
     canFly: false,
-    speed: 128,
+    speed: 132,
     baseScale: 0.96,
     home: [0.16, 0.72],
     idleKind: 'flowerBloom'
@@ -26,9 +45,9 @@ export const CAT_CATALOG = [
     particle: '#e0e7ff',
     note: 587.33,
     canFly: false,
-    speed: 132,
+    speed: 136,
     baseScale: 0.98,
-    home: [0.39, 0.66],
+    home: [0.38, 0.66],
     idleKind: 'constellationGlow'
   },
   {
@@ -41,7 +60,7 @@ export const CAT_CATALOG = [
     particle: '#fbcfe8',
     note: 659.25,
     canFly: false,
-    speed: 138,
+    speed: 142,
     baseScale: 1.0,
     home: [0.64, 0.63],
     idleKind: 'sakuraShower'
@@ -56,7 +75,7 @@ export const CAT_CATALOG = [
     particle: '#fef08a',
     note: 493.88,
     canFly: false,
-    speed: 145,
+    speed: 150,
     baseScale: 0.95,
     home: [0.81, 0.76],
     idleKind: 'starTailSwish'
@@ -71,10 +90,11 @@ export const CAT_CATALOG = [
     particle: '#f9a8d4',
     note: 783.99,
     canFly: true,
+    rainbowRibbon: true,
     wingColor: '#fbcfe8',
-    speed: 146,
+    speed: 148,
     baseScale: 0.96,
-    home: [0.28, 0.58],
+    home: [0.27, 0.58],
     idleKind: 'noseButterfly'
   },
   {
@@ -88,13 +108,13 @@ export const CAT_CATALOG = [
     note: 698.46,
     canFly: true,
     wingColor: '#6ee7b7',
-    speed: 148,
+    speed: 150,
     baseScale: 0.96,
-    home: [0.52, 0.56],
+    home: [0.53, 0.56],
     idleKind: 'leafWhirlwind'
   },
 
-  // --- From Original Reference Image & Video (All 10 Classic Magical Cats!) ---
+  // --- Original 10 Classic Magical Cats (Cloud Cat also matches White Angel Video 1!) ---
   {
     id: 'angel',
     name: 'น้องแมวเทวดาชมพู',
@@ -105,10 +125,11 @@ export const CAT_CATALOG = [
     particle: '#fce7f3',
     note: 880.0,
     canFly: true,
+    shedsFeathers: true,
     wingColor: '#ffffff',
-    speed: 144,
+    speed: 146,
     baseScale: 0.98,
-    home: [0.22, 0.64],
+    home: [0.21, 0.64],
     idleKind: 'dandelionBat'
   },
   {
@@ -122,7 +143,7 @@ export const CAT_CATALOG = [
     note: 440.0,
     canFly: true,
     wingColor: '#c4b5fd',
-    speed: 156,
+    speed: 158,
     baseScale: 1.02,
     home: [0.76, 0.54],
     idleKind: 'dragonSmoke'
@@ -137,9 +158,9 @@ export const CAT_CATALOG = [
     particle: '#c7d2fe',
     note: 554.37,
     canFly: false,
-    speed: 126,
+    speed: 130,
     baseScale: 0.98,
-    home: [0.49, 0.72],
+    home: [0.46, 0.78],
     idleKind: 'galaxyOrbit'
   },
   {
@@ -152,8 +173,9 @@ export const CAT_CATALOG = [
     particle: '#fde68a',
     note: 739.99,
     canFly: true,
+    rainbowRibbon: true,
     wingColor: '#fef3c7',
-    speed: 142,
+    speed: 146,
     baseScale: 0.98,
     home: [0.13, 0.82],
     idleKind: 'rainbowDust'
@@ -168,9 +190,9 @@ export const CAT_CATALOG = [
     particle: '#fef08a',
     note: 622.25,
     canFly: false,
-    speed: 136,
+    speed: 140,
     baseScale: 1.0,
-    home: [0.78, 0.65],
+    home: [0.79, 0.65],
     idleKind: 'sunAntlerGlow'
   },
   {
@@ -183,8 +205,9 @@ export const CAT_CATALOG = [
     particle: '#fed7aa',
     note: 987.77,
     canFly: true,
+    rainbowRibbon: true,
     wingColor: '#bae6fd',
-    speed: 146,
+    speed: 148,
     baseScale: 0.96,
     home: [0.87, 0.83],
     idleKind: 'fairySparkle'
@@ -199,9 +222,9 @@ export const CAT_CATALOG = [
     particle: '#fef9c3',
     note: 523.25,
     canFly: false,
-    speed: 118,
+    speed: 122,
     baseScale: 0.96,
-    home: [0.33, 0.83],
+    home: [0.31, 0.84],
     idleKind: 'moonNap'
   },
   {
@@ -214,25 +237,26 @@ export const CAT_CATALOG = [
     particle: '#bbf7d0',
     note: 587.33,
     canFly: false,
-    speed: 124,
+    speed: 128,
     baseScale: 0.98,
-    home: [0.36, 0.75],
+    home: [0.34, 0.74],
     idleKind: 'daisyVine'
   },
   {
     id: 'cloud',
     name: 'น้องแมวปุยเมฆ',
     icon: '☁️',
-    power: 'กระเด้งปุยเมฆบนฟ้า',
+    power: 'ปีกขนนกขาว & ปุยเมฆ',
     sheet: './assets/cat_cloud.jpg',
     accent: '#38bdf8',
     particle: '#e0f2fe',
     note: 830.61,
     canFly: true,
+    shedsFeathers: true,
     wingColor: '#ffffff',
-    speed: 140,
-    baseScale: 0.98,
-    home: [0.60, 0.55],
+    speed: 148,
+    baseScale: 1.0,
+    home: [0.61, 0.55],
     idleKind: 'cloudBounce'
   },
   {
@@ -245,9 +269,9 @@ export const CAT_CATALOG = [
     particle: '#a5f3fc',
     note: 659.25,
     canFly: false,
-    speed: 134,
+    speed: 138,
     baseScale: 0.98,
-    home: [0.65, 0.82],
+    home: [0.66, 0.83],
     idleKind: 'bubbleJuggle'
   }
 ];
