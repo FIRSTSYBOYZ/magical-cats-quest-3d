@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Video-to-Sprite 24fps Studio — ทุ่งหญ้าแมวเวทมนตร์</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", "Noto Sans Thai", system-ui, sans-serif;
+      background: linear-gradient(135deg, #d8f1fa 0%, #e7f6dc 100%);
+      color: #3f2e24;
+      min-height: 100vh;
+      padding: 18px;
+      display: flex; flex-direction: column; align-items: center; gap: 14px;
+    }
+    .header {
+      width: min(98vw, 1200px);
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    }
+    h1 { font-size: 21px; font-weight: 900; }
+    .nav-links { display: flex; gap: 8px; flex-wrap: wrap; }
+    .nav-btn {
+      text-decoration: none;
+      background: rgba(255,252,245,0.92); color: #4a3728;
+      border: 1.5px solid #e5d5bc; border-radius: 999px;
+      padding: 7px 14px; font-size: 13px; font-weight: 700;
+      box-shadow: 0 4px 12px rgba(60,45,30,0.1);
+    }
+    .nav-btn.primary {
+      background: linear-gradient(135deg, #f59e0b, #ec4899); color: #fff; border-color: transparent;
+    }
+    .layout {
+      width: min(98vw, 1200px);
+      display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+    .card {
+      background: rgba(255,253,247,0.94);
+      border: 2px solid #fff; border-radius: 20px; padding: 16px;
+      box-shadow: 0 14px 36px rgba(55,65,45,0.14);
+      min-width: 0;
+    }
+    #previewCanvas {
+      width: 100%; aspect-ratio: 16 / 9;
+      border-radius: 14px; display: block; background: #cbe8f6;
+      border: 2px solid #f2e4cc;
+    }
+    .controls { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .row { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+    button {
+      border: 1.5px solid #e5d5bc; background: #fffdf8; color: #4a3728;
+      border-radius: 999px; padding: 6px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer;
+    }
+    button:hover { background: #fef3c7; }
+    button.active {
+      background: linear-gradient(135deg, #ec4899, #f59e0b); color: #fff; border-color: transparent;
+    }
+    select, input[type="file"] {
+      border: 1.5px solid #e5d5bc; border-radius: 10px; padding: 5px 8px;
+      background: #fff; font-size: 12.5px; color: #3f2e24;
+    }
+    .slider-row {
+      display: grid; grid-template-columns: 135px 1fr 42px; align-items: center; gap: 8px;
+      font-size: 12.5px; font-weight: 700;
+    }
+    .status {
+      font-size: 12.5px; font-weight: 700; color: #0f766e;
+      background: #ecfeff; border: 1px solid #a5f3fc; border-radius: 10px; padding: 7px 10px;
+    }
+    .drop-zone {
+      border: 2px dashed #f59e0b; border-radius: 14px; padding: 12px;
+      text-align: center; background: #fffbeb; font-size: 12.5px; color: #92400e; cursor: pointer;
+    }
+    .drop-zone.dragover { background: #fef3c7; border-color: #ec4899; }
+    .strip-wrap {
+      margin-top: 10px; max-height: 112px; overflow-x: auto; overflow-y: hidden;
+      background: repeating-conic-gradient(#e5e7eb 0% 25%, #fff 0% 50%) 50% / 14px 14px;
+      border-radius: 10px; border: 1px solid #d6d3d1; padding: 4px; display: flex; gap: 4px;
+    }
+    .strip-wrap canvas { height: 96px; flex-shrink: 0; border-radius: 6px; border: 1px solid rgba(0,0,0,0.08); }
+    .strip-wrap canvas.cur { border: 2px solid #ec4899; }
+    h2 { font-size: 15.5px; margin-bottom: 8px; }
+    textarea {
+      width: 100%; height: 116px; border-radius: 12px; border: 1.5px solid #e5d5bc;
+      padding: 8px 10px; font-family: inherit; font-size: 12px; color: #3f2e24;
+      background: #fdfaf2; resize: vertical;
+    }
+    .ref-preview {
+      display: flex; align-items: center; gap: 12px; margin: 8px 0;
+      background: #fdf8ee; border: 1px solid #f2e4cc; border-radius: 12px; padding: 8px;
+    }
+    #chibiRefCanvas { width: 88px; height: 88px; border-radius: 10px; background: #00ff00; border: 1.5px solid #fff; }
+    .small-note { font-size: 11.5px; color: #6b5344; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>🎬 Video-to-Sprite 24fps Studio (สกัดเฟรมจริงจากคลิปวิดีโอ)</h1>
+    <div class="nav-links">
+      <a class="nav-btn primary" href="./?videodemo=1">🐾 ทดลองเล่นในเกมพร้อมตัว Demo 24fps</a>
+      <a class="nav-btn" href="./">🌿 กลับหน้าเกมหลัก (จิบิ 17 ตัว)</a>
+    </div>
+  </div>
+
+  <div class="layout">
+    <!-- Left: Live 24fps Keyed Preview over Meadow -->
+    <div class="card">
+      <canvas id="previewCanvas" width="960" height="540"></canvas>
+      <div class="controls">
+        <div class="row">
+          <strong>เลือกคลิปทดสอบ:</strong>
+          <button id="demoRainbowBtn" class="active">👑 คลิปแมวสายรุ้ง (Ref 2)</button>
+          <button id="demoWhiteBtn">🪽 คลิปแมวขาวมีปีก (Ref 1)</button>
+          <button id="reExtractBtn">🔄 สกัดเฟรมใหม่</button>
+        </div>
+
+        <div class="row">
+          <strong>ช่วงท่า:</strong>
+          <button class="clip-btn active" data-clip="all">🎞️ ทั้งหมด (0–4s)</button>
+          <button class="clip-btn" data-clip="picked">🤲 อุ้ม (0–0.9s)</button>
+          <button class="clip-btn" data-clip="walk">🐾 เดิน (1–2s)</button>
+          <button class="clip-btn" data-clip="run">💨 วิ่ง (2–3s)</button>
+          <button class="clip-btn" data-clip="cast">✨ ร่ายเวท (3–4s)</button>
+          <button id="toggleMoveBtn">🏃 เดินข้ามฉาก (OFF)</button>
+        </div>
+
+        <div class="row">
+          <strong>FPS:</strong>
+          <select id="fpsSelect">
+            <option value="12">12 fps</option>
+            <option value="16" selected>16 fps (เร็ว & เบา)</option>
+            <option value="20">20 fps</option>
+            <option value="24">24 fps (เต็มสปีดอนิเมะ)</option>
+          </select>
+          <strong>ตัดพื้นหลัง:</strong>
+          <select id="keyModeSelect">
+            <option value="auto" selected>Auto (ครีม/เขียว/ชมพู)</option>
+            <option value="studio">Studio Cream/Beige</option>
+            <option value="green">Green Screen (#00FF00)</option>
+            <option value="magenta">Magenta (#FF00FF)</option>
+          </select>
+          <button id="exportPngBtn">💾 Export Sprite Sheet PNG</button>
+        </div>
+
+        <div class="slider-row">
+          <label for="tolSlider">ความกว้างสีพื้นหลัง</label>
+          <input id="tolSlider" type="range" min="10" max="75" value="38" />
+          <span id="tolVal">38</span>
+        </div>
+        <div class="slider-row">
+          <label for="stepSlider">ความคมหยุดที่เส้นขอบ</label>
+          <input id="stepSlider" type="range" min="4" max="32" value="18" />
+          <span id="stepVal">18</span>
+        </div>
+
+        <div class="status" id="statusBox">กำลังโหลดคลิปตัวอย่างและสกัดเฟรม...</div>
+        <div class="strip-wrap" id="stripWrap"></div>
+      </div>
+    </div>
+
+    <!-- Right: Drop New Chibi MP4 + Prompt & Ref Generator for all 17 Chibi Cats -->
+    <div style="display:flex; flex-direction:column; gap:14px;">
+      <div class="card">
+        <h2>📂 ลากไฟล์ MP4/WebM คลิปจิบิใหม่มาวางที่นี่</h2>
+        <div class="drop-zone" id="dropZone">
+          คลิกเลือกไฟล์ หรือ <strong>ลากไฟล์ .mp4 / .webm</strong> มาวาง<br/>
+          <span style="opacity:0.8">รองรับพื้นหลังเขียว #00FF00, ชมพู #FF00FF และสีครีมเรียบ</span>
+          <input id="fileInput" type="file" accept="video/mp4,video/webm" style="display:none" />
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>🐱 ตัวช่วยสร้างคลิปจิบิ 24fps (ทั้ง 17 ตัว)</h2>
+        <p class="small-note">
+          โหลดรูป <strong>Ref จิบิเดี่ยวบนพื้นเขียว</strong> ด้านล่าง + ก๊อปปี้ Prompt ไปวางใน Veo / Flow / Kling แล้วลากไฟล์ MP4 ที่ได้กลับมาวาง — ระบบจะตัดพื้นหลังและแปลงเป็นแอนิเมชัน 24fps ตรง Ref 100% ทันทีครับ!
+        </p>
+        <div class="row" style="margin-top:8px;">
+          <select id="chibiSelect" style="flex:1;"></select>
+        </div>
+        <div class="ref-preview">
+          <canvas id="chibiRefCanvas" width="512" height="512"></canvas>
+          <div style="display:flex; flex-direction:column; gap:6px; flex:1;">
+            <strong id="chibiNameLabel" style="font-size:13.5px;"></strong>
+            <button id="downloadRefBtn">📥 ดาวน์โหลดรูป Ref เดี่ยว (พื้นเขียว PNG)</button>
+            <button id="copyPromptBtn">📋 คัดลอก Prompt สร้างคลิป 24fps</button>
+          </div>
+        </div>
+        <textarea id="promptBox" readonly></textarea>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/videoStudio.js"></script>
+</body>
+</html>

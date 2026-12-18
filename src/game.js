@@ -2,6 +2,7 @@ import { CAT_CATALOG, CHURU_FLAVORS } from './catCatalog.js';
 import { loadAllGameAssets } from './spriteProcessor.js';
 import { drawWarpedSprite } from './spriteWarp.js';
 import { buildRig, drawRig, computeRigPose } from './rigCat.js';
+import { extractVideoSpriteSet } from './videoSpriteLoader.js';
 import { SoundEngine } from './audio.js';
 import {
   drawAnimeHandsBack,
@@ -84,14 +85,31 @@ export async function bootGame() {
   const toastPower = document.getElementById('toastPower');
 
   const sound = new SoundEngine();
-  const showFps = new URLSearchParams(window.location.search).get('fps') === '1';
+  const urlParams = new URLSearchParams(window.location.search);
+  const showFps = urlParams.get('fps') === '1';
+  const enableVideoDemo = urlParams.get('videodemo') === '1';
   let fpsFrames = 0, fpsAccum = 0, fpsDisplay = null;
 
   // --- LOAD & CHROMA-KEY ALL 17 ANIME SPRITE SHEETS + WATERCOLOR MEADOW ---
   const { meadowImg, sheets, walkSheets, partsSheets } = await loadAllGameAssets(CAT_CATALOG, (pct, done, total) => {
-    if (loadingBarFill) loadingBarFill.style.width = `${Math.round(pct * 100)}%`;
+    if (loadingBarFill) loadingBarFill.style.width = `${Math.round(pct * (enableVideoDemo ? 75 : 100))}%`;
     if (loadingText) loadingText.textContent = `กำลังปลุกน้องแมว 2.5D ทั้ง 17 ตัว... (${done}/${total})`;
   });
+
+  // Optionally extract 16-24fps Video-to-Sprite clips for cats with `videoSprite` (or `videoDemo` when ?videodemo=1)
+  const videoSets = {};
+  for (const def of CAT_CATALOG) {
+    const vcfg = def.videoSprite || (enableVideoDemo ? def.videoDemo : null);
+    if (!vcfg) continue;
+    try {
+      videoSets[def.id] = await extractVideoSpriteSet(vcfg.src, vcfg, (pct) => {
+        if (loadingBarFill) loadingBarFill.style.width = `${75 + Math.round(pct * 25)}%`;
+        if (loadingText) loadingText.textContent = `กำลังสกัดเฟรมวิดีโอ 24fps: ${def.name}... ${Math.round(pct * 100)}%`;
+      });
+    } catch (err) {
+      console.warn('Video sprite skipped:', def.id, err);
+    }
+  }
   if (loadingOverlay) {
     loadingOverlay.classList.add('hidden');
     loadingOverlay.style.display = 'none';
@@ -191,6 +209,8 @@ export async function bootGame() {
     index: idx,
     frames: sheets[def.id],
     walkFrames: (walkSheets && walkSheets[def.id]) || null,
+    videoSet: videoSets[def.id] || null,
+    videoTime: Math.random() * 2,
     rig: (partsSheets && partsSheets[def.id]) ? buildRig(partsSheets[def.id], def) : null,
     rigPhase: Math.random() * Math.PI * 2,
     lastWasRig: false,
@@ -649,6 +669,7 @@ export async function bootGame() {
     const spdMul = buffSpd * feverSpd;
 
     cat.breathPhase += dt * 3.1;
+    if (cat.videoSet) cat.videoTime += dt;
     if (cat.buffTimer > 0) { cat.buffTimer -= dt; if (cat.buffTimer <= 0) cat.buffType = null; }
     if (cat.lickCooldown > 0) cat.lickCooldown = Math.max(0, cat.lickCooldown - dt);
     if (cat.landBounceTimer > 0) cat.landBounceTimer = Math.max(0, cat.landBounceTimer - dt);
@@ -1629,9 +1650,27 @@ export async function bootGame() {
     ctx.fill();
     ctx.restore();
 
-    // 4. Compute Sprite Dimensions, Optional Skeletal Rig Pose & Crossfade Bookkeeping
-    const fr = activeFrames[frameIdx] || frames[0];
-    const rigPose = cat.rig ? computeRigPose(cat, elapsed, 0.016) : null;
+    // 4. Compute Sprite Dimensions, Optional 24fps Video Sprite, Rig Pose & Crossfade
+    let fr = activeFrames[frameIdx] || frames[0];
+    let usingVideoClip = false;
+    let videoHasOwnHands = false;
+    if (cat.videoSet) {
+      const vc = cat.videoSet.clips;
+      const clipName =
+        cat.state === 'picked' || cat.state === 'falling' ? 'picked'
+        : cat.state === 'run' || cat.state === 'chase' || cat.state === 'fly' || cat.state === 'pounce' ? 'run'
+        : cat.state === 'cast' || cat.state === 'dance' ? 'cast'
+        : 'walk';
+      const vlist = vc[clipName] || cat.videoSet.frames;
+      if (vlist && vlist.length > 0) {
+        const vIdx = Math.floor(cat.videoTime * cat.videoSet.fps) % vlist.length;
+        fr = vlist[vIdx];
+        usingVideoClip = true;
+        if (clipName === 'picked') videoHasOwnHands = true;
+      }
+    }
+
+    const rigPose = (!usingVideoClip && cat.rig) ? computeRigPose(cat, elapsed, 0.016) : null;
     const useRigNow = Boolean(cat.rig && rigPose);
 
     const isWalkCycle = s => s === 'walk' || s === 'run' || s === 'chase';
@@ -1645,31 +1684,36 @@ export async function bootGame() {
         cat.fadeT = 0.14;
       }
       cat.lastState = cat.state;
+      cat.videoTime = 0;
     }
     cat.lastWasRig = useRigNow;
     cat.lastRigPose = rigPose;
     cat.lastFrameObj = fr;
     cat.lastMode = drawMode;
 
-    const drawH = useRigNow ? 104 * ds : 104 * ds * fr.heightRatio;
+    const vBase = usingVideoClip ? (cat.state === 'picked' ? 148 : 122) : 104;
+    const hRatio = usingVideoClip ? (fr.clipHeightRatio || fr.heightRatio || 1) : fr.heightRatio;
+    const drawH = useRigNow ? 104 * ds : vBase * ds * hRatio;
     const drawW = useRigNow ? drawH * 1.15 : drawH * fr.aspect;
     const drawX = cat.x;
-    const drawY = cat.y - cat.altitude + (useRigNow ? 0 : extraY) + turnHopY;
+    const drawY = cat.y - cat.altitude + (useRigNow || usingVideoClip ? 0 : extraY) + turnHopY;
 
-    if (cat.handsVisible) {
+    if (cat.handsVisible && !videoHasOwnHands) {
       const hx = cat.state === 'picked' ? drawX : cat.handsAnchorX;
       const hy = cat.state === 'picked' ? drawY : cat.handsAnchorY;
       drawAnimeHandsBack(ctx, hx, hy, drawW, drawH, ds, cat.pendulumAngle, cat.handsOpenProg);
     }
 
-    // 5. Draw Skeletal Rig (Phase 3 Pilot) OR Strip-Warped Sprite (+ Crossfade!)
+    // 5. Draw 24fps Video Sprite OR Skeletal Rig OR Strip-Warped Chibi Sprite (+ Crossfade!)
     ctx.save();
     ctx.translate(drawX, drawY);
-    if (!useRigNow) ctx.rotate(rot);
-    ctx.transform(cat.dir * sx * turnScaleX, skewY, 0, sy, 0, 0);
+    if (!useRigNow && !usingVideoClip) ctx.rotate(rot);
+    ctx.transform((usingVideoClip && cat.state === 'picked' ? 1 : cat.dir) * sx * turnScaleX, skewY, 0, sy, 0, 0);
 
     const renderCurrent = () => {
-      if (useRigNow) {
+      if (usingVideoClip) {
+        ctx.drawImage(fr.canvas, -drawW * 0.5, -drawH + 8, drawW, drawH);
+      } else if (useRigNow) {
         drawRig(ctx, cat.rig, rigPose, 104 * ds, false);
       } else {
         drawWarpedSprite(ctx, fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH, drawMode, wp);
@@ -1707,7 +1751,7 @@ export async function bootGame() {
     ctx.restore();
 
     // 6. Front Anime Hands hugging under armpits on Pick-Up & opening gently on Release!
-    if (cat.handsVisible) {
+    if (cat.handsVisible && !videoHasOwnHands) {
       const hx = cat.state === 'picked' ? drawX : cat.handsAnchorX;
       const hy = cat.state === 'picked' ? drawY : cat.handsAnchorY;
       drawAnimeHandsFront(ctx, hx, hy, drawW, drawH, ds, cat.pendulumAngle, cat.handsOpenProg);
