@@ -117,6 +117,22 @@
     #toastName { font-weight: 800; }
     #toastPower { color: #7c5f48; font-weight: 600; font-size: 12.5px; }
 
+    /* Non-blocking background 24fps video sprite upgrade pill */
+    #videoLoadBadge {
+      position: absolute; bottom: 16px; left: 16px; z-index: 19;
+      pointer-events: none;
+      background: rgba(255, 252, 245, 0.88);
+      border: 1.5px solid rgba(255, 255, 255, 0.95);
+      border-radius: 999px; padding: 5px 12px;
+      font-size: 11.5px; font-weight: 700; color: #5b4331;
+      box-shadow: 0 5px 16px rgba(60, 45, 30, 0.12);
+      opacity: 0; transform: translateY(6px);
+      transition: opacity 0.28s ease, transform 0.28s ease;
+      white-space: nowrap;
+    }
+    #videoLoadBadge.show { opacity: 1; transform: translateY(0); }
+    #videoLoadBadge.done { color: #0f766e; background: rgba(236, 253, 245, 0.92); border-color: #a7f3d0; }
+
     /* Churu Flavor Bar */
     #churuMenu {
       position: absolute; bottom: 64px; left: 50%;
@@ -283,6 +299,9 @@
       <button class="flavor-btn flavor-close" id="closeChuruBtn">✕ เก็บ</button>
     </div>
 
+    <!-- Background 24fps video upgrade indicator -->
+    <div id="videoLoadBadge" aria-live="polite"></div>
+
     <!-- Compact Bottom Action Dock -->
     <div class="hud-bottom">
       <button class="dock-btn" id="playBtn" title="หยุด/เล่น (P)">⏸</button>
@@ -297,7 +316,7 @@
     <!-- Loading Overlay -->
     <div class="overlay" id="loadingOverlay">
       <div class="card">
-        <div class="card-badge">🎨 Hand-Drawn 2.5D Storybook Engine</div>
+        <div class="card-badge">🎨 Hand-Drawn 2.5D Live2D Mesh Engine</div>
         <h1>ทุ่งหญ้าแมวเวทมนตร์ 2.5D</h1>
         <div class="loading-bar"><div id="loadingBarFill"></div></div>
         <p id="loadingText" style="margin-bottom:0">กำลังปลุกน้องแมว 2.5D ทั้ง 17 ตัว...</p>

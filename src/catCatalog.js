@@ -58,6 +58,7 @@ export const CAT_CATALOG = [
     icon: '✨',
     power: 'แผนที่ดวงดาวรัตติกาล',
     sheet: './assets/cat_constellation.jpg',
+    walkSheet: './assets/walk_constellation.jpg',
     accent: '#6366f1',
     particle: '#e0e7ff',
     note: 587.33,

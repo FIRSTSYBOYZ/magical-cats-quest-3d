@@ -111,18 +111,22 @@
       <div class="controls">
         <div class="row">
           <strong>เลือกคลิปทดสอบ:</strong>
-          <button id="demoRainbowBtn" class="active">👑 คลิปแมวสายรุ้ง (Ref 2)</button>
-          <button id="demoWhiteBtn">🪽 คลิปแมวขาวมีปีก (Ref 1)</button>
+          <select id="chibiVideoSelect" title="เลือกคลิป 24fps ของแมวจิบิทั้ง 17 ตัว">
+            <option value="">— เลือกแมวจิบิ 24fps —</option>
+          </select>
+          <button id="demoRainbowBtn" class="active">👑 Ref 2 (สายรุ้ง)</button>
+          <button id="demoWhiteBtn">🪽 Ref 1 (แมวขาว)</button>
           <button id="reExtractBtn">🔄 สกัดเฟรมใหม่</button>
         </div>
 
         <div class="row">
           <strong>ช่วงท่า:</strong>
-          <button class="clip-btn active" data-clip="all">🎞️ ทั้งหมด (0–4s)</button>
-          <button class="clip-btn" data-clip="picked">🤲 อุ้ม (0–0.9s)</button>
-          <button class="clip-btn" data-clip="walk">🐾 เดิน (1–2s)</button>
-          <button class="clip-btn" data-clip="run">💨 วิ่ง (2–3s)</button>
-          <button class="clip-btn" data-clip="cast">✨ ร่ายเวท (3–4s)</button>
+          <button class="clip-btn active" data-clip="all">🎞️ ทั้งหมด</button>
+          <button class="clip-btn" data-clip="walk">🐾 เดิน</button>
+          <button class="clip-btn" data-clip="run">💨 วิ่ง</button>
+          <button class="clip-btn" data-clip="idle">😊 ยืน/กะพริบตา</button>
+          <button class="clip-btn" data-clip="cast">✨ ร่ายเวท</button>
+          <button class="clip-btn" data-clip="picked">🤲 อุ้ม</button>
           <button id="toggleMoveBtn">🏃 เดินข้ามฉาก (OFF)</button>
         </div>
 

@@ -71,7 +71,7 @@ async function chromaKeySheetToWorkCanvas(src) {
     if (bgMask[i]) continue;
     const o = i * 4;
     const r = d[o], g = d[o + 1], b = d[o + 2];
-    if ((r < b ? r : b) - g > 135 && Math.abs(r - b) < 55 && g < 90) {
+    if ((r < b ? r : b) - g > 108 && Math.abs(r - b) < 62 && g < 112) {
       bgMask[i] = 1;
       queue[qTail++] = i;
     }

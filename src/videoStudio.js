@@ -7,6 +7,7 @@ const ctx = canvas.getContext('2d');
 const statusBox = document.getElementById('statusBox');
 const stripWrap = document.getElementById('stripWrap');
 
+const chibiVideoSelect = document.getElementById('chibiVideoSelect');
 const demoRainbowBtn = document.getElementById('demoRainbowBtn');
 const demoWhiteBtn = document.getElementById('demoWhiteBtn');
 const reExtractBtn = document.getElementById('reExtractBtn');
@@ -41,6 +42,7 @@ const DEFAULT_CLIPS = {
 
 let currentSrc = './assets/demo_rainbow_cat.mp4';
 let currentLabel = 'คลิปแมวสายรุ้ง (Ref 2)';
+let currentClips = DEFAULT_CLIPS;
 let spriteSet = null;
 let activeClip = 'all';
 let autoMove = false;
@@ -63,7 +65,7 @@ async function runExtraction() {
   try {
     spriteSet = await extractVideoSpriteSet(
       currentSrc,
-      { fps, targetW: 480, tol, stepTol, keyMode, clips: DEFAULT_CLIPS },
+      { fps, targetW: 480, tol, stepTol, keyMode, clips: currentClips },
       (pct, done, total) => {
         statusBox.textContent = `กำลังตัดพื้นหลัง & สกัดเฟรม ${currentLabel}... ${done}/${total} (${Math.round(pct * 100)}%)`;
       }
@@ -123,18 +125,48 @@ exportPngBtn.addEventListener('click', () => {
   a.click();
 });
 
+function selectChibiVideo(catId) {
+  const def = CAT_CATALOG.find(c => c.id === catId && c.videoSprite);
+  if (!def) return false;
+  demoRainbowBtn.classList.remove('active');
+  demoWhiteBtn.classList.remove('active');
+  chibiVideoSelect.value = def.id;
+  currentSrc = def.videoSprite.src;
+  currentLabel = `${def.icon} ${def.name} (จิบิ 24fps)`;
+  currentClips = def.videoSprite.clips || DEFAULT_CLIPS;
+  if (def.videoSprite.keyMode) keyModeSelect.value = def.videoSprite.keyMode;
+  runExtraction();
+  return true;
+}
+
+CAT_CATALOG.filter(c => c.videoSprite).forEach(def => {
+  const opt = document.createElement('option');
+  opt.value = def.id;
+  opt.textContent = `${def.icon} ${def.name} (${def.id})`;
+  chibiVideoSelect.appendChild(opt);
+});
+chibiVideoSelect.addEventListener('change', () => {
+  if (chibiVideoSelect.value) selectChibiVideo(chibiVideoSelect.value);
+});
+
 demoRainbowBtn.addEventListener('click', () => {
+  chibiVideoSelect.value = '';
   demoRainbowBtn.classList.add('active');
   demoWhiteBtn.classList.remove('active');
   currentSrc = './assets/demo_rainbow_cat.mp4';
   currentLabel = 'คลิปแมวสายรุ้ง (Ref 2)';
+  currentClips = DEFAULT_CLIPS;
+  keyModeSelect.value = 'auto';
   runExtraction();
 });
 demoWhiteBtn.addEventListener('click', () => {
+  chibiVideoSelect.value = '';
   demoWhiteBtn.classList.add('active');
   demoRainbowBtn.classList.remove('active');
   currentSrc = './assets/demo_white_cat.mp4';
   currentLabel = 'คลิปแมวขาวมีปีก (Ref 1)';
+  currentClips = DEFAULT_CLIPS;
+  keyModeSelect.value = 'auto';
   runExtraction();
 });
 reExtractBtn.addEventListener('click', runExtraction);
@@ -236,7 +268,7 @@ function loop(now) {
     const idx = Math.floor(playTime * spriteSet.fps) % list.length;
     const fr = list[idx];
 
-    if (autoMove && activeClip !== 'picked') {
+    if (autoMove && (activeClip === 'walk' || activeClip === 'run' || activeClip === 'all')) {
       const spd = activeClip === 'run' ? 210 : 120;
       catX += catDir * spd * dt;
       if (catX > 820) catDir = -1;
@@ -277,5 +309,14 @@ function loop(now) {
 }
 
 updateChibiHelper();
-runExtraction();
+const initParams = new URLSearchParams(window.location.search);
+const initCat = initParams.get('cat');
+const firstChibi = CAT_CATALOG.find(c => c.videoSprite);
+if (initCat && selectChibiVideo(initCat)) {
+  // loaded requested chibi video
+} else if (firstChibi) {
+  selectChibiVideo(firstChibi.id);
+} else {
+  runExtraction();
+}
 requestAnimationFrame(loop);

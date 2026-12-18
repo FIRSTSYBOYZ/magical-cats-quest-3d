@@ -64,8 +64,8 @@ export function keyOutVideoFrame(imageData, w, h, opts = {}) {
         d[o + 3] = 0;
       }
     }
-    // 2-pass smooth anti-alias & spill removal on border pixels
-    for (let pass = 0; pass < 2; pass++) {
+    // 2-pass smooth anti-alias & spill removal on border pixels + 1 extra gentle despill pass
+    for (let pass = 0; pass < 3; pass++) {
       for (let y = 1; y < h - 1; y++) {
         for (let x = 1; x < w - 1; x++) {
           const idx = y * w + x;
@@ -75,16 +75,16 @@ export function keyOutVideoFrame(imageData, w, h, opts = {}) {
             const r = d[o], g = d[o + 1], b = d[o + 2];
             if (detected === 'green') {
               const cap = Math.max(r, b);
-              if (g > cap + 8) {
+              if (g > cap + (pass === 2 ? 2 : 8)) {
                 d[o + 1] = cap;
-                d[o + 3] = Math.round(d[o + 3] * (pass === 0 ? 0.45 : 0.78));
+                if (pass < 2) d[o + 3] = Math.round(d[o + 3] * (pass === 0 ? 0.42 : 0.78));
               }
             } else {
-              const cap = g + 14;
+              const cap = g + (pass === 2 ? 6 : 14);
               if (Math.min(r, b) > cap) {
                 d[o] = Math.min(r, cap);
                 d[o + 2] = Math.min(b, cap);
-                d[o + 3] = Math.round(d[o + 3] * (pass === 0 ? 0.45 : 0.78));
+                if (pass < 2) d[o + 3] = Math.round(d[o + 3] * (pass === 0 ? 0.42 : 0.78));
               }
             }
           }
@@ -302,10 +302,23 @@ export async function extractVideoSpriteSet(src, opts = {}, onProgress = null) {
   const endT = Math.min(duration - 0.03, opts.endTime ?? duration);
   const step = 1 / fps;
   const times = [];
-  for (let t = startT; t <= endT; t += step) times.push(t);
+  if (opts.onlyClipRanges && opts.clips) {
+    const ranges = Object.values(opts.clips)
+      .map(([a, b]) => [Math.max(startT, a), Math.min(endT, b)])
+      .filter(([a, b]) => b >= a)
+      .sort((a, b) => a[0] - b[0]);
+    for (const [ra, rb] of ranges) {
+      for (let t = ra; t <= rb + 0.0005; t += step) {
+        if (!times.length || t - times[times.length - 1] > step * 0.45) times.push(t);
+      }
+    }
+  } else {
+    for (let t = startT; t <= endT; t += step) times.push(t);
+  }
 
   const frames = [];
   let refBodyH = ch * 0.55;
+  let keyDetected = opts.keyMode || 'auto';
 
   for (let i = 0; i < times.length; i++) {
     const t = times[i];
@@ -314,7 +327,8 @@ export async function extractVideoSpriteSet(src, opts = {}, onProgress = null) {
     wctx.drawImage(video, 0, 0, cw, ch);
 
     const imgData = wctx.getImageData(0, 0, cw, ch);
-    keyOutVideoFrame(imgData, cw, ch, opts);
+    const keyRes = keyOutVideoFrame(imgData, cw, ch, opts);
+    if (i === 0 && keyRes) keyDetected = keyRes.detected;
     wctx.putImageData(imgData, 0, 0);
 
     const d = imgData.data;
@@ -322,7 +336,7 @@ export async function extractVideoSpriteSet(src, opts = {}, onProgress = null) {
     for (let y = 1; y < ch - 1; y++) {
       const row = y * cw * 4;
       for (let x = 1; x < cw - 1; x++) {
-        if (d[row + x * 4 + 3] > 60) {
+        if (d[row + x * 4 + 3] > 90) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
@@ -366,10 +380,11 @@ export async function extractVideoSpriteSet(src, opts = {}, onProgress = null) {
   const clips = { all: frames };
   if (opts.clips) {
     Object.entries(opts.clips).forEach(([name, [t0, t1]]) => {
-      const slice = frames.filter(f => f.time >= t0 && f.time <= t1);
+      const slice = frames.filter(f => f.time >= t0 - 0.002 && f.time <= t1 + 0.002);
       if (slice.length > 0) {
-        const cRefH = slice[0].rawH || refBodyH;
-        slice.forEach(f => { f.clipHeightRatio = Math.max(0.72, Math.min(1.38, f.rawH / cRefH)); });
+        const sortedH = slice.map(f => f.rawH || refBodyH).sort((a, b) => a - b);
+        const cRefH = sortedH[Math.floor(sortedH.length / 2)] || refBodyH;
+        slice.forEach(f => { f.clipHeightRatio = Math.max(0.76, Math.min(1.32, f.rawH / cRefH)); });
         clips[name] = slice;
       }
     });
@@ -377,5 +392,15 @@ export async function extractVideoSpriteSet(src, opts = {}, onProgress = null) {
 
   video.src = '';
   if (ownedBlobUrl) URL.revokeObjectURL(ownedBlobUrl);
-  return { frames, clips, fps, duration, nativeW: cw, nativeH: ch };
+  return {
+    frames,
+    clips,
+    fps,
+    duration,
+    nativeW: cw,
+    nativeH: ch,
+    keyDetected,
+    hasOwnHands: opts.hasOwnHands ?? true,
+    baseH: opts.baseH || null
+  };
 }

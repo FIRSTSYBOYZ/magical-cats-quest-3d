@@ -1,6 +1,8 @@
 import { CAT_CATALOG, CHURU_FLAVORS } from './catCatalog.js';
+import { CAT_ANATOMY } from './catAnatomy.js';
 import { loadAllGameAssets } from './spriteProcessor.js';
 import { drawWarpedSprite } from './spriteWarp.js';
+import { initSpriteMeshGL, drawLive2DMesh } from './spriteMeshGL.js';
 import { buildRig, drawRig, computeRigPose } from './rigCat.js';
 import { extractVideoSpriteSet } from './videoSpriteLoader.js';
 import { SoundEngine } from './audio.js';
@@ -88,28 +90,18 @@ export async function bootGame() {
   const urlParams = new URLSearchParams(window.location.search);
   const showFps = urlParams.get('fps') === '1';
   const enableVideoDemo = urlParams.get('videodemo') === '1';
+  const disableMesh = urlParams.get('mesh') === '0';
+  const forceBlink = urlParams.get('blink') === '1';
+  const meshActive = initSpriteMeshGL(disableMesh);
+  document.body.dataset.meshMode = meshActive ? 'webgl' : 'canvas2d';
   let fpsFrames = 0, fpsAccum = 0, fpsDisplay = null;
 
-  // --- LOAD & CHROMA-KEY ALL 17 ANIME SPRITE SHEETS + WATERCOLOR MEADOW ---
+  // --- LOAD & CHROMA-KEY ALL 17 ANIME SPRITE SHEETS + WATERCOLOR MEADOW (INSTANT START!) ---
   const { meadowImg, sheets, walkSheets, partsSheets } = await loadAllGameAssets(CAT_CATALOG, (pct, done, total) => {
-    if (loadingBarFill) loadingBarFill.style.width = `${Math.round(pct * (enableVideoDemo ? 75 : 100))}%`;
+    if (loadingBarFill) loadingBarFill.style.width = `${Math.round(pct * 100)}%`;
     if (loadingText) loadingText.textContent = `กำลังปลุกน้องแมว 2.5D ทั้ง 17 ตัว... (${done}/${total})`;
   });
 
-  // Optionally extract 16-24fps Video-to-Sprite clips for cats with `videoSprite` (or `videoDemo` when ?videodemo=1)
-  const videoSets = {};
-  for (const def of CAT_CATALOG) {
-    const vcfg = def.videoSprite || (enableVideoDemo ? def.videoDemo : null);
-    if (!vcfg) continue;
-    try {
-      videoSets[def.id] = await extractVideoSpriteSet(vcfg.src, vcfg, (pct) => {
-        if (loadingBarFill) loadingBarFill.style.width = `${75 + Math.round(pct * 25)}%`;
-        if (loadingText) loadingText.textContent = `กำลังสกัดเฟรมวิดีโอ 24fps: ${def.name}... ${Math.round(pct * 100)}%`;
-      });
-    } catch (err) {
-      console.warn('Video sprite skipped:', def.id, err);
-    }
-  }
   if (loadingOverlay) {
     loadingOverlay.classList.add('hidden');
     loadingOverlay.style.display = 'none';
@@ -209,8 +201,12 @@ export async function bootGame() {
     index: idx,
     frames: sheets[def.id],
     walkFrames: (walkSheets && walkSheets[def.id]) || null,
-    videoSet: videoSets[def.id] || null,
+    videoSet: null,
     videoTime: Math.random() * 2,
+    lastWasVideo: false,
+    fadeFromWasVideo: false,
+    lastDrawH: 104,
+    fadeFromDrawH: 104,
     rig: (partsSheets && partsSheets[def.id]) ? buildRig(partsSheets[def.id], def) : null,
     rigPhase: Math.random() * Math.PI * 2,
     lastWasRig: false,
@@ -243,9 +239,13 @@ export async function bootGame() {
     walkPhase: Math.random() * Math.PI * 2,
     prevStepIdx: 0,
     breathPhase: Math.random() * Math.PI * 2,
-    // Blink & elastic landing squash
-    blinkTimer: 1.6 + Math.random() * 3.2,
+    // Blink (with double-blink), ear twitch & elastic landing squash
+    blinkTimer: 1.2 + Math.random() * 2.8,
     blinkProg: 0,
+    doubleBlinkPending: false,
+    earTwitchTimer: 1.8 + Math.random() * 4.2,
+    earTwitchProg: 0,
+    earTwitchSide: idx % 2 === 0 ? -1 : 1,
     landBounceTimer: 0,
     // Anime pick-up hands open/release animation (0 = cradling, 0->1 = gracefully opening away!)
     handsVisible: false,
@@ -272,6 +272,61 @@ export async function bootGame() {
     pointsEarned: 0,
     hearts: 1
   }));
+
+  // --- BACKGROUND LAZY-LOADER FOR 24FPS VIDEO-TO-SPRITE CLIPS (ZERO STARTUP BLOCKING!) ---
+  const videoLoadBadge = document.getElementById('videoLoadBadge');
+  const videoQueue = cats
+    .map(cat => ({
+      cat,
+      vcfg: enableVideoDemo ? (cat.def.videoDemo || cat.def.videoSprite) : cat.def.videoSprite
+    }))
+    .filter(item => Boolean(item.vcfg));
+
+  document.body.dataset.videosLoaded = `0/${videoQueue.length}`;
+  if (videoQueue.length > 0) {
+    let vDone = 0;
+    let vOk = 0;
+    let qCursor = 0;
+    const totalV = videoQueue.length;
+    const updateBadge = (finished = false) => {
+      document.body.dataset.videosLoaded = `${vOk}/${totalV}`;
+      if (!videoLoadBadge) return;
+      if (finished) {
+        if (vOk > 0) {
+          videoLoadBadge.textContent = `✨ อัปเกรดแอนิเมชันลื่นพิเศษครบ ${vOk}/${totalV} ตัวแล้ว!`;
+          videoLoadBadge.classList.add('show', 'done');
+          setTimeout(() => videoLoadBadge.classList.remove('show'), 2800);
+        } else {
+          videoLoadBadge.classList.remove('show');
+        }
+      } else {
+        videoLoadBadge.textContent = `🎬 กำลังปลุกแอนิเมชัน 24fps (${vDone}/${totalV})...`;
+        videoLoadBadge.classList.remove('done');
+        videoLoadBadge.classList.add('show');
+      }
+    };
+    updateBadge(false);
+
+    const runWorker = async () => {
+      while (qCursor < totalV) {
+        const { cat, vcfg } = videoQueue[qCursor++];
+        try {
+          const set = await extractVideoSpriteSet(vcfg.src, { onlyClipRanges: true, ...vcfg });
+          cat.videoSet = set;
+          cat.videoTime = Math.random() * 1.5;
+          vOk++;
+        } catch (err) {
+          console.warn('Video sprite skipped:', cat.def.id, err);
+        } finally {
+          vDone++;
+          updateBadge(vDone >= totalV);
+        }
+        await new Promise(r => requestAnimationFrame(r));
+      }
+    };
+    const concurrency = Math.min(2, totalV);
+    for (let w = 0; w < concurrency; w++) runWorker();
+  }
 
   // --- GAME STATE ---
   let mode = 'title'; // title | playing | ended | sandbox
@@ -693,13 +748,30 @@ export async function bootGame() {
       }
     }
 
-    // Natural eye-blink cycle
+    // Snappy natural anime eye-blink cycle (with occasional cute double-blink!)
     cat.blinkTimer -= dt;
     if (cat.blinkTimer <= 0) {
-      cat.blinkProg += dt * 7.5;
+      cat.blinkProg += dt * 5.2; // ~0.19s full close-hold-open envelope
       if (cat.blinkProg >= 1) {
         cat.blinkProg = 0;
-        cat.blinkTimer = 2.4 + Math.random() * 3.8;
+        if (cat.doubleBlinkPending) {
+          cat.doubleBlinkPending = false;
+          cat.blinkTimer = 0.08;
+        } else {
+          cat.doubleBlinkPending = Math.random() < 0.22;
+          cat.blinkTimer = 2.0 + Math.random() * 3.4;
+        }
+      }
+    }
+
+    // Crisp feline ear-twitch cycle
+    cat.earTwitchTimer -= dt;
+    if (cat.earTwitchTimer <= 0) {
+      cat.earTwitchProg += dt * 7.8; // quick ~0.13s flick!
+      if (cat.earTwitchProg >= 1) {
+        cat.earTwitchProg = 0;
+        cat.earTwitchSide = Math.random() < 0.45 ? -1 : Math.random() < 0.85 ? 1 : 0;
+        cat.earTwitchTimer = 2.4 + Math.random() * 4.8;
       }
     }
 
@@ -873,8 +945,9 @@ export async function bootGame() {
           const moved = Math.hypot(cat.x - prevX, cat.y - prevY);
           setCatTargetDir(cat, dx >= 0 ? 1 : -1);
           const ds = getDepthScale(cat.y) * cat.def.baseScale;
-          const frameCount = cat.walkFrames ? 8 : 4;
-          const pxPerFrame = 30 * ds * (4 / frameCount);
+          const anat = CAT_ANATOMY[cat.def.id] || {};
+          const strideDiv = (cat.walkFrames && !anat.walkSheetHalfStride && !anat.walkSheetSeq) ? 2 : 1;
+          const pxPerFrame = (30 * ds) / strideDiv;
           cat.walkPhase += moved / Math.max(4, pxPerFrame);
           cat.rigPhase += (moved / Math.max(20, 95 * ds)) * Math.PI * 2;
           if (Math.random() < dt * 7.5) {
@@ -992,8 +1065,9 @@ export async function bootGame() {
         const moved = Math.hypot(cat.x - prevX, cat.y - prevY);
         setCatTargetDir(cat, dx >= 0 ? 1 : -1);
         const ds = getDepthScale(cat.y) * cat.def.baseScale;
-        const frameCount = cat.walkFrames ? 8 : 4;
-        const pxPerFrame = (isRun ? 30 : 18) * ds * (4 / frameCount);
+        const anat = CAT_ANATOMY[cat.def.id] || {};
+        const strideDiv = (cat.walkFrames && !anat.walkSheetHalfStride && !anat.walkSheetSeq) ? 2 : 1;
+        const pxPerFrame = ((isRun ? 30 : 20) * ds) / strideDiv;
         cat.walkPhase += moved / Math.max(4, pxPerFrame);
         cat.rigPhase += (moved / Math.max(20, (isRun ? 95 : 70) * ds)) * Math.PI * 2;
 
@@ -1451,89 +1525,180 @@ export async function bootGame() {
     let skewY = 0;
     const breath = Math.sin(cat.breathPhase);
 
+    const anat = CAT_ANATOMY[cat.def.id] || {};
     const wp = {
       tailLift: 0,
       tailShear: 0,
+      tailAmp: 0,
+      tailWave: elapsed * 3.0 + idPhase,
+      wingFlap: 0,
+      wingTipLag: 0,
+      wingSpread: 0,
+      flyTuck: 0,
+      headTilt: 0,
+      headNod: 0,
+      turnParallax: 0,
+      headPivY: 0.44,
+      earTwitch: cat.earTwitchProg > 0 ? Math.sin(cat.earTwitchProg * Math.PI) : 0,
+      earSide: cat.earTwitchSide,
+      earTopV: 0.14,
       spineBend: 0,
       headBob: 0,
-      breathe: 0.015,
+      breathe: 0.018,
+      stridePhase: 0,
+      strideAmp: 0,
       sway: 0,
+      canFly: Boolean(cat.def.canFly),
+      blink: 0,
+      happyBlink: false,
+      darkCat: Boolean(anat.dark),
+      eyes: null,
       isRun: false
     };
 
     if (cat.state === 'picked') {
-      frameIdx = cat.actionTimer > 0.72 ? 7 : 6;
+      // Wide-eyed on initial grab -> adorable happy (^ ^) smile with occasional soft peek if held long
+      const heldT = cat.actionTimer;
+      const peek = heldT > 3.2 && ((heldT - 3.2) % 4.4) < 0.55;
+      frameIdx = (heldT > 0.65 && !peek) ? 7 : 6;
       rot = cat.pendulumAngle;
       sx = 0.98 + breath * 0.02;
       sy = 1.02 - breath * 0.02;
-      wp.sway = cat.swayLag;
-      wp.breathe = 0.02 + 0.01 * breath;
+      wp.sway = cat.swayLag * 2.2 * cat.dir;
+      wp.breathe = 0.032 + 0.014 * breath;
+      wp.tailWave = elapsed * 5.2 + idPhase;
+      wp.headTilt = Math.sin(elapsed * 2.4 + idPhase) * 0.09 - cat.pendulumAngle * 0.35;
+      if (cat.def.canFly) wp.wingFlap = Math.sin(elapsed * 9.5 + idPhase) * 0.48;
     } else if (cat.state === 'falling') {
       frameIdx = cat.def.canFly ? 3 : 6;
       rot = cat.dir * 0.08;
-      wp.tailLift = 0.028 * Math.sin(elapsed * 6 + idPhase);
-      wp.sway = 0.02 * Math.sin(elapsed * 7 + idPhase);
+      wp.tailLift = 0.032 * Math.sin(elapsed * 7 + idPhase);
+      wp.tailAmp = 0.9;
+      wp.tailWave = elapsed * 7.5 + idPhase;
+      wp.sway = 0.06 * Math.sin(elapsed * 8 + idPhase);
+      if (cat.def.canFly) {
+        wp.wingFlap = Math.sin(elapsed * 14 + idPhase) * 0.78;
+        wp.wingTipLag = -Math.cos(elapsed * 14 + idPhase) * 0.65;
+      }
     } else if (cat.state === 'fly') {
+      // 4-PHASE DRAGON / ANIME WINGBEAT BIOMECHANICS
       if (cat.flightStage === 'takeoff') {
-        frameIdx = cat.actionTimer < 0.16 ? 4 : 5;
-        sy = cat.actionTimer < 0.16 ? 0.88 : 1.08;
-        sx = cat.actionTimer < 0.16 ? 1.1 : 0.94;
-        wp.sway = 0.02 * Math.sin(cat.actionTimer * 10);
+        const u = clamp(cat.actionTimer / 0.42, 0, 1);
+        frameIdx = u < 0.38 ? 4 : 5;
+        sy = u < 0.38 ? 0.88 : 1.09;
+        sx = u < 0.38 ? 1.10 : 0.94;
+        wp.sway = 0.04 * Math.sin(cat.actionTimer * 12);
+        wp.wingFlap = u < 0.38 ? 0.88 : (0.88 - (u - 0.38) * 2.8);
+        wp.wingTipLag = u < 0.38 ? -0.4 : 0.75;
+        wp.tailWave = elapsed * 6.5 + idPhase;
+        wp.tailAmp = 0.9;
       } else if (cat.flightStage === 'flare') {
         frameIdx = 5;
         rot = -cat.dir * 0.14;
-        wp.sway = -0.025 * cat.dir;
+        wp.sway = -0.05 * cat.dir;
+        wp.wingFlap = 0.76 + Math.sin(elapsed * 14) * 0.22;
+        wp.wingSpread = -0.35;
+        wp.wingTipLag = -0.3;
+        wp.headTilt = 0.08;
       } else if (cat.flightStage === 'glide') {
         frameIdx = 3;
-        rot = Math.sin(elapsed * 3.2 + cat.breathPhase) * 0.10 - cat.dir * 0.06;
-        extraY = Math.sin(elapsed * 4.0 + cat.breathPhase) * 5;
-        wp.spineBend = 0.015 * Math.sin(elapsed * 3.5 + idPhase);
-        wp.tailLift = 0.042 * Math.sin(elapsed * 3.0 + idPhase - 0.8);
+        const gWave = Math.sin(elapsed * 3.0 + idPhase);
+        rot = gWave * 0.08 - cat.dir * 0.05;
+        extraY = Math.sin(elapsed * 3.8 + idPhase) * 5;
+        wp.spineBend = 0.28 * Math.sin(elapsed * 3.2 + idPhase);
+        wp.tailLift = 0.042 * gWave;
         wp.tailShear = 0.18 * Math.sin(elapsed * 2.6 + idPhase - 1.0);
-        wp.headBob = -0.01 * Math.sin(elapsed * 3.5 + idPhase);
+        wp.tailAmp = 0.65;
+        wp.tailWave = elapsed * 4.2 + idPhase;
+        wp.wingFlap = 0.20 + Math.sin(elapsed * 2.9 + idPhase) * 0.12;
+        wp.wingTipLag = Math.sin(elapsed * 4.2 + idPhase - 1.2) * 0.26;
+        wp.wingSpread = 0.82;
+        wp.flyTuck = 1.0;
+        wp.headTilt = -0.04 + Math.sin(elapsed * 2.0 + idPhase) * 0.05;
+        wp.headNod = -0.01 * gWave;
       } else {
+        // Asymmetric dragon wingbeat: fast powerful downstroke (0..0.38), graceful feathered recovery (0.38..1.0)
         const p = cat.flightCycle % 1;
-        frameIdx = p < 0.18 ? 1 : p < 0.35 ? 2 : p < 0.68 ? 3 : 0;
-        rot = -cat.dir * (0.14 - (p < 0.35 ? p * 0.3 : 0.06));
-        sy = p < 0.35 ? 1.05 : 0.96;
-        const pRad = p * Math.PI * 2;
-        wp.spineBend = 0.028 * Math.sin(pRad);
-        wp.tailLift = 0.045 * Math.sin(pRad - 0.28 * Math.PI * 2);
-        wp.tailShear = 0.22 * Math.sin(pRad - 0.35 * Math.PI * 2);
-        wp.headBob = -0.55 * wp.spineBend;
+        const flapCurve = p < 0.38
+          ? Math.cos((p / 0.38) * Math.PI)                 // +1 (high) -> -1 (low) power stroke!
+          : -Math.cos(((p - 0.38) / 0.62) * Math.PI);      // -1 (low) -> +1 (high) slow recovery
+        const tipCurve = p < 0.38
+          ? Math.sin((p / 0.38) * Math.PI) * 0.95          // tips trail upward during fast downstroke
+          : -Math.sin(((p - 0.38) / 0.62) * Math.PI) * 0.7; // tips feather downward during upstroke
+        frameIdx = p < 0.18 ? 1 : p < 0.42 ? 2 : p < 0.72 ? 3 : 0;
+        rot = -cat.dir * (0.14 - flapCurve * 0.055);
+        sy = 1.0 - flapCurve * 0.045;
+        extraY = -flapCurve * 4.5 * ds;
+        wp.wingFlap = flapCurve * 0.96;
+        wp.wingTipLag = tipCurve;
+        wp.wingSpread = 0.45 + Math.max(0, -flapCurve) * 0.35;
+        wp.flyTuck = 0.88;
+        wp.spineBend = flapCurve * 0.55;
+        wp.tailLift = -0.045 * flapCurve;
+        wp.tailShear = 0.22 * tipCurve;
+        wp.tailAmp = 0.85;
+        wp.tailWave = elapsed * 6.8 + idPhase;
+        wp.headNod = flapCurve * 0.35;
+        wp.headTilt = -flapCurve * 0.06;
+        wp.headBob = -0.015 * flapCurve;
       }
     } else if (cat.state === 'walk' || cat.state === 'run' || cat.state === 'chase') {
       const isFast = cat.state === 'run' || cat.state === 'chase';
-      const cyc = cat.walkFrames ? 8 : 4;
-      if (cat.walkFrames) activeFrames = cat.walkFrames;
-      frameIdx = Math.floor(cat.walkPhase) % cyc;
-      const strideT = (cat.walkPhase % cyc) / cyc; // 0..1 per full 2-step cycle
-      const strideRad = strideT * Math.PI * 2;
+      if (!isFast && cat.walkFrames) {
+        activeFrames = cat.walkFrames;
+        const seq = anat.walkSheetSeq || [0, 1, 2, 3, 4, 5, 6, 7];
+        frameIdx = seq[Math.floor(cat.walkPhase) % seq.length];
+      } else if (isFast && cat.walkFrames && !anat.walkSheetSeq) {
+        // Use joyful bounding main-sheet frames on full run when walkSheet lacks big leaps
+        activeFrames = frames;
+        const rSeq = anat.runFrames || [0, 1, 2, 3];
+        frameIdx = rSeq[Math.floor(cat.walkPhase) % rSeq.length];
+      } else {
+        const seq = isFast ? (anat.runFrames || [0, 1, 2, 3]) : (anat.walkFrames || [0, 1, 2, 1]);
+        frameIdx = seq[Math.floor(cat.walkPhase) % seq.length];
+      }
+      const strideRad = (cat.walkPhase * Math.PI * 0.5); // full 2-step cycle every 4 frames
       const strideBounce = Math.abs(Math.sin(strideRad));
 
-      extraY = -strideBounce * (isFast ? 12 : 4.5) * ds;
-      rot = Math.sin(strideRad) * (isFast ? 0.075 : 0.03) - (isFast ? cat.dir * 0.045 : 0);
+      extraY = -strideBounce * (isFast ? 12 : 4.2) * ds;
+      rot = Math.sin(strideRad) * (isFast ? 0.072 : 0.026) - (isFast ? cat.dir * 0.042 : 0);
       if (isFast) {
-        sx = 1.04 + strideBounce * 0.04;
-        sy = 0.96 - strideBounce * 0.03;
+        sx = 1.04 + strideBounce * 0.045;
+        sy = 0.96 - strideBounce * 0.035;
       }
 
       wp.isRun = isFast;
-      wp.spineBend = (isFast ? 0.035 : 0.015) * Math.sin(strideRad);
-      wp.tailLift = 0.034 * Math.sin(strideRad - 0.25 * Math.PI * 2);
-      wp.tailShear = (isFast ? 0.16 : 0.12) * Math.sin(strideRad - 0.35 * Math.PI * 2);
-      wp.headBob = -0.6 * wp.spineBend;
-      wp.breathe = 0.018 + 0.01 * Math.cos(strideRad);
+      wp.stridePhase = strideRad;
+      wp.strideAmp = isFast ? 1.05 : 0.72;
+      wp.spineBend = (isFast ? 0.72 : 0.28) * Math.sin(strideRad);
+      wp.tailLift = 0.034 * Math.sin(strideRad - 1.5);
+      wp.tailShear = (isFast ? 0.16 : 0.12) * Math.sin(strideRad - 2.1);
+      wp.tailAmp = isFast ? 1.15 : 0.72;
+      wp.tailWave = elapsed * (isFast ? 7.2 : 4.2) + idPhase;
+      wp.headNod = -(isFast ? 0.55 : 0.28) * Math.sin(strideRad);
+      wp.headTilt = Math.sin(strideRad - 0.6) * (isFast ? 0.07 : 0.04);
+      wp.headBob = -0.014 * Math.sin(strideRad);
+      wp.breathe = 0.025 + 0.016 * Math.cos(strideRad);
+      if (cat.def.canFly) {
+        wp.wingFlap = Math.sin(strideRad * (isFast ? 1.0 : 0.5) - 0.5) * (isFast ? 0.56 : 0.24);
+        wp.wingTipLag = -Math.cos(strideRad * (isFast ? 1.0 : 0.5) - 0.5) * (isFast ? 0.38 : 0.16);
+      }
     } else if (cat.state === 'pounce') {
-      frameIdx = cat.actionTimer < 0.24 ? 4 : 3;
-      sx = cat.actionTimer < 0.24 ? 1.12 : 0.94;
-      sy = cat.actionTimer < 0.24 ? 0.86 : 1.08;
-      rot = cat.actionTimer < 0.24 ? 0 : -cat.dir * 0.16;
-      wp.spineBend = cat.actionTimer < 0.24 ? 0.025 : -0.02;
+      const crouch = cat.actionTimer < 0.24;
+      frameIdx = crouch ? 4 : 3;
+      sx = crouch ? 1.12 : 0.94;
+      sy = crouch ? 0.86 : 1.08;
+      rot = crouch ? 0 : -cat.dir * 0.16;
+      wp.spineBend = crouch ? 0.55 : -0.48;
+      wp.tailAmp = crouch ? 1.25 : 0.8;
+      wp.tailWave = elapsed * 10 + idPhase;
       wp.tailLift = 0.035 * Math.sin(cat.actionTimer * 10);
+      wp.headTilt = crouch ? -0.10 : 0.08;
+      if (cat.def.canFly) wp.wingFlap = crouch ? 0.65 : -0.75;
     } else if (cat.state === 'cast') {
-      frameIdx = cat.actionTimer < 0.18 ? 4 : 5;
-      if (cat.actionTimer >= 0.18) {
+      const windup = cat.actionTimer < 0.18;
+      frameIdx = windup ? 4 : 5;
+      if (!windup) {
         const u = Math.min(1, (cat.actionTimer - 0.18) / 0.95);
         extraY = -Math.sin(u * Math.PI) * 18 * ds;
         rot = Math.sin(u * Math.PI * 2) * 0.06;
@@ -1542,60 +1707,193 @@ export async function bootGame() {
       } else {
         sx = 1.08; sy = 0.90;
       }
-      wp.sway = 0.03 * Math.sin(cat.actionTimer * 8);
-      wp.breathe = 0.026;
-      wp.tailLift = 0.025 * Math.sin(cat.actionTimer * 8);
+      wp.sway = 0.08 * Math.sin(cat.actionTimer * 8.5);
+      wp.breathe = 0.04;
+      wp.tailWave = cat.actionTimer * 9.5 + idPhase;
+      wp.tailAmp = 1.0;
+      wp.headTilt = Math.sin(cat.actionTimer * 9) * 0.11;
+      if (cat.def.canFly) wp.wingFlap = Math.sin(cat.actionTimer * 13) * 0.72;
     } else if (cat.state === 'eat') {
       frameIdx = 4;
       const chew = Math.abs(Math.sin(cat.actionTimer * 16));
       sy = 0.95 + chew * 0.08;
       sx = 1.04 - chew * 0.05;
+      wp.headNod = 0.45 * Math.sin(cat.actionTimer * 16);
       wp.headBob = 0.018 * Math.sin(cat.actionTimer * 16);
+      wp.tailAmp = 0.95;
+      wp.tailWave = cat.actionTimer * 6 + idPhase;
       wp.tailShear = 0.14 * Math.sin(cat.actionTimer * 5);
+      wp.happyBlink = true;
     } else if (cat.state === 'lick') {
-      frameIdx = Math.floor(elapsed * 5) % 2 === 0 ? 4 : 3;
+      frameIdx = Math.floor(elapsed * 4.5) % 2 === 0 ? 4 : 0;
       const lickBob = Math.sin(elapsed * 14);
-      rot = cat.dir * (0.04 + lickBob * 0.04);
-      sy = 0.97 + Math.abs(lickBob) * 0.05;
+      rot = cat.dir * (0.035 + lickBob * 0.035);
+      sy = 0.97 + Math.abs(lickBob) * 0.045;
+      wp.headNod = 0.52 * lickBob;
+      wp.headTilt = 0.08 * lickBob;
       wp.headBob = 0.018 * lickBob;
+      wp.tailAmp = 1.1;
+      wp.tailWave = elapsed * 6.5 + idPhase;
       wp.tailLift = 0.03 * Math.sin(elapsed * 6 + idPhase);
       wp.tailShear = 0.16 * Math.sin(elapsed * 5 + idPhase);
+      wp.happyBlink = true;
+      if (cat.def.canFly) wp.wingFlap = Math.sin(elapsed * 10 + idPhase) * 0.42;
     } else if (cat.state === 'dance') {
       frameIdx = 5;
       extraY = -Math.abs(Math.sin(cat.actionTimer * 10)) * 22;
       rot = Math.sin(cat.actionTimer * 10) * 0.12;
-      wp.sway = 0.035 * Math.sin(cat.actionTimer * 8);
-      wp.breathe = 0.025;
+      wp.sway = 0.10 * Math.sin(cat.actionTimer * 9);
+      wp.breathe = 0.04;
+      wp.tailWave = cat.actionTimer * 10 + idPhase;
+      wp.headTilt = Math.sin(cat.actionTimer * 10) * 0.14;
+      if (cat.def.canFly) wp.wingFlap = Math.sin(cat.actionTimer * 15) * 0.80;
     } else {
-      // IDLE — 17 Unique Signature Idle Motions + Strip Warp Breathing & Tail Sway!
+      // IDLE — 17 Distinct Live2D Personality Motions (head tilt, wing stretch, tail whip, breathing, happy blinks!)
       const t = cat.idleTime;
-      sx = 1 - breath * 0.012;
-      sy = 1 + breath * 0.018;
+      sx = 1 - breath * 0.010;
+      sy = 1 + breath * 0.014;
+      wp.breathe = 0.034 + 0.024 * breath;
+      wp.tailAmp = 0.72;
+      wp.tailWave = elapsed * 2.5 + idPhase;
+      wp.headTilt = Math.sin(t * 1.1 + idPhase) * 0.075;
+      wp.headNod = Math.sin(t * 1.8 + idPhase) * 0.16;
+
       switch (cat.def.idleKind) {
         case 'rainbowPrance':
-          frameIdx = Math.sin(t * 2.2) > 0.2 ? 3 : 5;
-          extraY = -Math.abs(Math.sin(t * 3.8)) * 7;
+          frameIdx = Math.sin(t * 1.4) > 0.65 ? 5 : Math.sin(t * 1.4) < -0.55 ? 3 : 0;
+          extraY = -Math.abs(Math.sin(t * 3.6)) * 6.5;
+          wp.wingFlap = Math.sin(t * 6.8) * 0.52;
+          wp.wingTipLag = -Math.cos(t * 6.8) * 0.34;
+          wp.headTilt = Math.sin(t * 2.6) * 0.12;
+          wp.happyBlink = true;
           break;
-        case 'moonNap': frameIdx = 4; sy = 0.98 + Math.sin(t * 2.0) * 0.03; break;
-        case 'bubbleJuggle': frameIdx = 4; rot = Math.sin(t * 3.0) * 0.03; break;
-        case 'flowerBloom': frameIdx = Math.sin(t * 1.4) > 0.35 ? 3 : 0; extraY = -Math.max(0, Math.sin(t * 3.2)) * 5; break;
-        case 'constellationGlow': frameIdx = 4; break;
-        case 'sakuraShower': frameIdx = Math.sin(t * 2.2) > 0.25 ? 3 : 0; extraY = -Math.abs(Math.sin(t * 3.6)) * 6; break;
-        case 'starTailSwish': frameIdx = Math.sin(t * 2.6) > 0 ? 4 : 2; rot = Math.sin(t * 4.5) * 0.04; break;
-        case 'noseButterfly': frameIdx = Math.sin(t * 2.0) > 0.2 ? 5 : 4; extraY = -Math.abs(Math.sin(t * 3.2)) * 4; break;
-        case 'leafWhirlwind': frameIdx = Math.sin(t * 2.8) > 0.3 ? 3 : 4; extraY = -Math.abs(Math.sin(t * 4.4)) * 9; break;
-        case 'dandelionBat': frameIdx = Math.sin(t * 1.9) > 0.1 ? 5 : 0; break;
-        case 'dragonSmoke': frameIdx = 4; sy = 1 + Math.max(0, Math.sin(t * 2.4)) * 0.05; break;
-        case 'galaxyOrbit': frameIdx = 4; break;
-        case 'cloudBounce': frameIdx = Math.sin(t * 3.4) > 0 ? 3 : 4; extraY = -Math.abs(Math.sin(t * 3.4)) * 12; break;
-        default: frameIdx = Math.sin(t * 1.5) > 0.45 ? 3 : 0; break;
+        case 'moonNap':
+          frameIdx = 4;
+          sy = 0.98 + Math.sin(t * 1.6) * 0.032;
+          wp.breathe = 0.078 + 0.048 * Math.sin(t * 1.6);
+          wp.tailAmp = 0.35;
+          wp.tailWave = elapsed * 1.4 + idPhase;
+          wp.headTilt = Math.sin(t * 0.8) * 0.035;
+          break;
+        case 'bubbleJuggle':
+          frameIdx = Math.sin(t * 1.1) > 0.25 ? 4 : 0;
+          rot = Math.sin(t * 2.4) * 0.028;
+          wp.tailAmp = 1.05;
+          wp.tailWave = elapsed * 3.6 + idPhase;
+          wp.headTilt = Math.sin(t * 2.2) * 0.11;
+          wp.headNod = Math.sin(t * 3.2) * 0.28;
+          break;
+        case 'flowerBloom':
+          frameIdx = Math.sin(t * 1.0) > 0.62 ? 3 : 0;
+          extraY = -Math.max(0, Math.sin(t * 2.8)) * 4.5;
+          wp.headTilt = Math.sin(t * 1.5) * 0.11;
+          wp.happyBlink = true;
+          break;
+        case 'constellationGlow':
+          frameIdx = 4;
+          wp.headTilt = -0.05 + Math.sin(t * 0.9) * 0.095;
+          wp.tailAmp = 0.95;
+          wp.tailWave = elapsed * 2.1 + idPhase;
+          break;
+        case 'sakuraShower':
+          frameIdx = Math.sin(t * 1.3) > 0.6 ? 3 : 0;
+          extraY = -Math.abs(Math.sin(t * 3.2)) * 5.0;
+          wp.headTilt = Math.sin(t * 1.7) * 0.10;
+          wp.headNod = Math.sin(t * 2.5) * 0.24;
+          break;
+        case 'starTailSwish':
+          frameIdx = Math.sin(t * 1.6) > -0.35 ? 4 : 0;
+          wp.tailAmp = 1.55;
+          wp.tailWave = elapsed * 4.4 + idPhase;
+          wp.headTilt = -0.06 + Math.sin(t * 2.1) * 0.07;
+          wp.spineBend = 0.18 * Math.sin(t * 2.2);
+          break;
+        case 'noseButterfly':
+          frameIdx = Math.sin(t * 1.2) > 0.6 ? 5 : 4;
+          wp.wingFlap = Math.sin(t * 5.2) * 0.42 + Math.sin(t * 10.4) * 0.12;
+          wp.headTilt = Math.sin(t * 2.3) * 0.14;
+          wp.happyBlink = true;
+          break;
+        case 'leafWhirlwind':
+          frameIdx = Math.sin(t * 1.5) > 0.55 ? 3 : 4;
+          extraY = -Math.abs(Math.sin(t * 3.8)) * 7.5;
+          wp.wingFlap = Math.sin(t * 8.2) * 0.55;
+          wp.wingTipLag = -Math.cos(t * 8.2) * 0.35;
+          break;
+        case 'dandelionBat':
+          frameIdx = Math.sin(t * 1.3) > 0.55 ? 5 : 0;
+          wp.wingFlap = Math.sin(t * 2.8) * 0.38;
+          wp.headTilt = Math.sin(t * 2.0) * 0.12;
+          break;
+        case 'dragonSmoke':
+          // Proud dragon chest puff + big slow wing stretch & fold!
+          frameIdx = Math.sin(t * 0.9) > -0.5 ? 4 : 0;
+          const stretch = Math.max(0, Math.sin(t * 1.15));
+          sy = 1 + stretch * 0.05;
+          wp.breathe = 0.062 + stretch * 0.055;
+          wp.wingFlap = -0.22 + Math.sin(t * 1.15) * 0.72;
+          wp.wingTipLag = -Math.cos(t * 1.15) * 0.38;
+          wp.tailAmp = 0.92;
+          wp.headTilt = -0.05 + stretch * 0.08;
+          break;
+        case 'galaxyOrbit':
+          frameIdx = 4;
+          wp.headTilt = Math.sin(t * 0.85 + 1.0) * 0.10;
+          wp.tailAmp = 0.88;
+          wp.tailWave = elapsed * 2.0 + idPhase;
+          break;
+        case 'rainbowDust':
+          frameIdx = Math.sin(t * 1.2) > 0.4 ? 4 : 0;
+          // Double-beat butterfly wing flutter
+          wp.wingFlap = Math.sin(t * 6.0) * 0.44 * (0.55 + 0.45 * Math.sin(t * 1.8));
+          wp.wingTipLag = -Math.cos(t * 6.0) * 0.25;
+          break;
+        case 'sunAntlerGlow':
+          frameIdx = 0;
+          wp.headTilt = -0.08 + Math.sin(t * 1.1) * 0.06;
+          wp.breathe = 0.048 + 0.028 * breath;
+          wp.happyBlink = true;
+          break;
+        case 'fairySparkle':
+          frameIdx = Math.sin(t * 1.4) > 0.65 ? 3 : 0;
+          extraY = -Math.max(0, Math.sin(t * 3.4)) * 5.0;
+          wp.wingFlap = Math.sin(t * 10.5) * 0.48;
+          wp.wingTipLag = -Math.cos(t * 10.5) * 0.32;
+          break;
+        case 'cloudBounce':
+          frameIdx = Math.sin(t * 1.6) > 0.5 ? 3 : 4;
+          extraY = -Math.abs(Math.sin(t * 2.8)) * 9.5;
+          wp.wingFlap = Math.sin(t * 5.6) * 0.48;
+          wp.headTilt = Math.sin(t * 1.9) * 0.08;
+          break;
+        default: // daisyVine
+          frameIdx = Math.sin(t * 1.0) > 0.35 ? 4 : 0;
+          wp.headTilt = Math.sin(t * 1.2) * 0.085;
+          wp.tailAmp = 0.65;
+          break;
       }
 
-      wp.breathe = 0.02 + 0.015 * Math.sin(cat.breathPhase);
-      wp.tailLift = 0.035 * Math.sin(elapsed * 2.2 + cat.breathPhase);
-      wp.tailShear = 0.18 * Math.sin(elapsed * 1.7 + idPhase);
+      wp.tailLift = 0.032 * Math.sin(elapsed * 2.2 + cat.breathPhase);
+      wp.tailShear = 0.16 * Math.sin(elapsed * 1.7 + idPhase);
       wp.headBob = 0.012 * Math.sin(elapsed * 1.3 + idPhase);
-      wp.sway = 0.022 * Math.sin(elapsed * 2.0 + idPhase);
+      wp.sway = 0.045 * Math.sin(elapsed * 2.0 + idPhase);
+    }
+
+    // Bind exact verified UV eye positions & head/ear pivots (strictly on open-eye frames 0 & 4 of main sheet!)
+    if (activeFrames === frames && anat.eyes && anat.eyes[frameIdx]) {
+      wp.eyes = anat.eyes[frameIdx];
+      wp.headPivY = (anat.headPivY && anat.headPivY[frameIdx]) || 0.44;
+      wp.earTopV = (anat.earTopV && anat.earTopV[frameIdx]) || 0.14;
+      if (forceBlink) {
+        wp.blink = 1.0;
+      } else if (cat.blinkProg > 0 && cat.state !== 'picked') {
+        // Snappy anime blink envelope: fast close (0..0.30), hold shut (0.30..0.52), smooth open (0.52..1.0)
+        const bp = cat.blinkProg;
+        wp.blink = bp < 0.30 ? (bp / 0.30) : bp < 0.52 ? 1.0 : (1 - (bp - 0.52) / 0.48);
+      }
+    } else if (anat.headPivY) {
+      wp.headPivY = anat.headPivY[0] || 0.44;
+      wp.earTopV = (anat.earTopV && anat.earTopV[0]) || 0.14;
     }
 
     const drawMode = (activeFrames === frames && frameIdx === 5)
@@ -1612,7 +1910,7 @@ export async function bootGame() {
       sy *= 1 - sq;
     }
 
-    // 2. Non-paper-fold 2.5D Turn-Around Arc-Hop (scaleX NEVER drops below 0.62!)
+    // 2. Non-paper-fold 2.5D Turn-Around Arc-Hop + Head Depth Parallax (scaleX NEVER drops below 0.62!)
     let turnScaleX = 1;
     let turnHopY = 0;
     if (cat.turnTimer > 0) {
@@ -1621,13 +1919,14 @@ export async function bootGame() {
       turnScaleX = 1 - dip * 0.38;
       turnHopY = -dip * 9 * ds;
       skewY = (u < 0.5 ? 1 : -1) * dip * 0.075 * cat.dir;
+      wp.turnParallax = (u < 0.5 ? -dip : dip) * 0.85;
     }
 
-    // Subtle natural blink micro-squash
+    // Subtle natural blink micro-squash (only tiny accent since eyes now physically blink!)
     if (cat.blinkProg > 0 && cat.state !== 'picked') {
       const b = Math.sin(cat.blinkProg * Math.PI);
-      sy *= 1 - b * 0.025;
-      sx *= 1 + b * 0.02;
+      sy *= 1 - b * 0.012;
+      sx *= 1 + b * 0.010;
     }
 
     // 3. Soft 2.5D Ground Shadow & Quest/Buff Ring
@@ -1654,19 +1953,24 @@ export async function bootGame() {
     let fr = activeFrames[frameIdx] || frames[0];
     let usingVideoClip = false;
     let videoHasOwnHands = false;
+    let activeVideoClipName = null;
     if (cat.videoSet) {
       const vc = cat.videoSet.clips;
-      const clipName =
-        cat.state === 'picked' || cat.state === 'falling' ? 'picked'
-        : cat.state === 'run' || cat.state === 'chase' || cat.state === 'fly' || cat.state === 'pounce' ? 'run'
-        : cat.state === 'cast' || cat.state === 'dance' ? 'cast'
-        : 'walk';
-      const vlist = vc[clipName] || cat.videoSet.frames;
+      let clipName = null;
+      if (cat.state === 'picked' || cat.state === 'falling') clipName = 'picked';
+      else if (cat.state === 'run' || cat.state === 'chase' || cat.state === 'fly' || cat.state === 'pounce') clipName = 'run';
+      else if (cat.state === 'cast' || cat.state === 'dance') clipName = 'cast';
+      else if (cat.state === 'walk') clipName = 'walk';
+      else if (cat.state === 'idle' && vc.idle) clipName = 'idle';
+      // Keep crisp chibi sheet frames for 'eat' / 'lick' so Churu tongue alignment stays exact!
+      const vlist = clipName ? vc[clipName] : null;
       if (vlist && vlist.length > 0) {
-        const vIdx = Math.floor(cat.videoTime * cat.videoSet.fps) % vlist.length;
+        const speedMul = (cat.state === 'fly' || cat.state === 'chase') ? 1.18 : 1.0;
+        const vIdx = Math.floor(cat.videoTime * cat.videoSet.fps * speedMul) % vlist.length;
         fr = vlist[vIdx];
         usingVideoClip = true;
-        if (clipName === 'picked') videoHasOwnHands = true;
+        activeVideoClipName = clipName;
+        if (clipName === 'picked') videoHasOwnHands = Boolean(cat.videoSet.hasOwnHands);
       }
     }
 
@@ -1674,27 +1978,37 @@ export async function bootGame() {
     const useRigNow = Boolean(cat.rig && rigPose);
 
     const isWalkCycle = s => s === 'walk' || s === 'run' || s === 'chase';
-    if (cat.state !== cat.lastState || useRigNow !== cat.lastWasRig) {
-      const switchedRenderer = useRigNow !== cat.lastWasRig;
-      if (switchedRenderer || (cat.lastFrameObj && cat.lastFrameObj !== fr && !(isWalkCycle(cat.state) && isWalkCycle(cat.lastState)))) {
+    const isCalmPoseSwap = cat.state === 'picked' && cat.lastFrameObj && cat.lastFrameObj !== fr;
+    if (cat.state !== cat.lastState || useRigNow !== cat.lastWasRig || usingVideoClip !== cat.lastWasVideo || isCalmPoseSwap) {
+      const switchedRenderer = useRigNow !== cat.lastWasRig || usingVideoClip !== cat.lastWasVideo;
+      if (switchedRenderer || isCalmPoseSwap || (cat.lastFrameObj && cat.lastFrameObj !== fr && !(isWalkCycle(cat.state) && isWalkCycle(cat.lastState)))) {
         cat.fadeFromRig = cat.lastWasRig;
         cat.fadeFromPose = cat.lastRigPose || null;
         cat.fadeFromFrame = cat.lastFrameObj;
         cat.fadeFromMode = cat.lastMode || 'side';
-        cat.fadeT = 0.14;
+        cat.fadeFromWasVideo = cat.lastWasVideo;
+        cat.fadeFromDrawH = cat.lastDrawH || 104 * ds;
+        cat.fadeT = isCalmPoseSwap && cat.state === cat.lastState ? 0.09 : 0.14;
       }
+      if (cat.state !== cat.lastState) cat.videoTime = 0;
       cat.lastState = cat.state;
-      cat.videoTime = 0;
     }
     cat.lastWasRig = useRigNow;
+    cat.lastWasVideo = usingVideoClip;
     cat.lastRigPose = rigPose;
     cat.lastFrameObj = fr;
     cat.lastMode = drawMode;
 
-    const vBase = usingVideoClip ? (cat.state === 'picked' ? 148 : 122) : 104;
+    const customBase = (usingVideoClip && cat.videoSet.baseH) ? cat.videoSet.baseH : null;
+    const vBase = usingVideoClip
+      ? (customBase && customBase[activeVideoClipName] != null
+          ? customBase[activeVideoClipName]
+          : (activeVideoClipName === 'picked' ? 142 : activeVideoClipName === 'cast' ? 124 : 114))
+      : 104;
     const hRatio = usingVideoClip ? (fr.clipHeightRatio || fr.heightRatio || 1) : fr.heightRatio;
     const drawH = useRigNow ? 104 * ds : vBase * ds * hRatio;
     const drawW = useRigNow ? drawH * 1.15 : drawH * fr.aspect;
+    cat.lastDrawH = drawH;
     const drawX = cat.x;
     const drawY = cat.y - cat.altitude + (useRigNow || usingVideoClip ? 0 : extraY) + turnHopY;
 
@@ -1708,7 +2022,13 @@ export async function bootGame() {
     ctx.save();
     ctx.translate(drawX, drawY);
     if (!useRigNow && !usingVideoClip) ctx.rotate(rot);
-    ctx.transform((usingVideoClip && cat.state === 'picked' ? 1 : cat.dir) * sx * turnScaleX, skewY, 0, sy, 0, 0);
+    ctx.transform((usingVideoClip && (cat.state === 'picked' || cat.state === 'falling') ? 1 : cat.dir) * sx * turnScaleX, skewY, 0, sy, 0, 0);
+
+    const drawDeformed = (canvasEl, x, y, w, h, mMode, params) => {
+      if (!drawLive2DMesh(ctx, canvasEl, x, y, w, h, mMode, params)) {
+        drawWarpedSprite(ctx, canvasEl, x, y, w, h, mMode, params);
+      }
+    };
 
     const renderCurrent = () => {
       if (usingVideoClip) {
@@ -1716,23 +2036,28 @@ export async function bootGame() {
       } else if (useRigNow) {
         drawRig(ctx, cat.rig, rigPose, 104 * ds, false);
       } else {
-        drawWarpedSprite(ctx, fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH, drawMode, wp);
+        drawDeformed(fr.canvas, -drawW * 0.5, -drawH + 6, drawW, drawH, drawMode, wp);
       }
     };
 
     if (cat.fadeT > 0 && (cat.fadeFromRig || cat.fadeFromFrame)) {
       const fadeRatio = clamp(cat.fadeT / 0.14, 0, 1);
-      ctx.globalAlpha = fadeRatio;
+      // Draw incoming frame at full opacity first so the cat NEVER looks faintly see-through!
+      renderCurrent();
+      ctx.globalAlpha = fadeRatio * 0.72;
       if (cat.fadeFromRig && cat.rig && cat.fadeFromPose) {
         drawRig(ctx, cat.rig, cat.fadeFromPose, 104 * ds, false);
       } else if (cat.fadeFromFrame) {
         const oldFr = cat.fadeFromFrame;
-        const oldH = 104 * ds * oldFr.heightRatio;
+        const oldH = cat.fadeFromWasVideo ? cat.fadeFromDrawH : 104 * ds * oldFr.heightRatio;
         const oldW = oldH * oldFr.aspect;
-        drawWarpedSprite(ctx, oldFr.canvas, -oldW * 0.5, -oldH + 6, oldW, oldH, cat.fadeFromMode, wp);
+        if (cat.fadeFromWasVideo) {
+          ctx.drawImage(oldFr.canvas, -oldW * 0.5, -oldH + 8, oldW, oldH);
+        } else {
+          const oldWp = wp.blink > 0 ? { ...wp, blink: 0, eyes: null } : wp;
+          drawDeformed(oldFr.canvas, -oldW * 0.5, -oldH + 6, oldW, oldH, cat.fadeFromMode, oldWp);
+        }
       }
-      ctx.globalAlpha = 1 - fadeRatio * 0.5;
-      renderCurrent();
       ctx.globalAlpha = 1;
     } else {
       renderCurrent();
@@ -1979,11 +2304,11 @@ export async function bootGame() {
       ctx.fillStyle = 'rgba(255,252,244,0.88)';
       ctx.strokeStyle = 'rgba(168,139,108,0.45)';
       ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.roundRect(16, 56, 92, 26, 13); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(W - 108, H - 42, 92, 26, 13); ctx.fill(); ctx.stroke();
       ctx.fillStyle = fpsDisplay >= 50 ? '#15803d' : '#dc2626';
       ctx.font = '800 13px "Segoe UI", monospace';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(`FPS: ${fpsDisplay}`, 62, 69);
+      ctx.fillText(`FPS: ${fpsDisplay}`, W - 62, H - 29);
       ctx.restore();
     }
 

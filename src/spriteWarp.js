@@ -32,10 +32,10 @@ export function drawWarpedSprite(ctx, img, dx, dy, dw, dh, mode = 'side', p = {}
 
   const tailLift = p.tailLift || 0;
   const tailShear = p.tailShear || 0;
-  const spineBend = p.spineBend || 0;
+  const spineBend = clamp((p.spineBend || 0) * 0.04, -0.045, 0.045);
   const headBob = p.headBob || 0;
   const breathe = p.breathe || 0;
-  const sway = p.sway || 0;
+  const sway = clamp(p.sway || 0, -0.08, 0.08);
   const isRun = Boolean(p.isRun);
 
   if (mode === 'side') {
@@ -75,6 +75,29 @@ export function drawWarpedSprite(ctx, img, dx, dy, dw, dh, mode = 'side', p = {}
       } else {
         ctx.drawImage(img, srcX, 0, srcW, ih, stripX, stripY, dstW, stripH);
       }
+    }
+    // Canvas 2D fallback blink line (soft anime arc when WebGL mesh is unavailable)
+    if (p.blink > 0.35 && p.eyes && p.eyes.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = p.darkCat ? '#140e22' : '#52323a';
+      ctx.lineCap = 'round';
+      for (const [cx, cy, rx, ry] of p.eyes) {
+        const ex = dx + cx * dw;
+        const ey = dy + cy * dh + headBob * dh * 0.5;
+        const rpx = rx * dw * 0.85;
+        const rpy = ry * dh * 0.45;
+        ctx.lineWidth = Math.max(1.5, rpy * 0.42);
+        ctx.beginPath();
+        if (p.happyBlink) {
+          ctx.moveTo(ex - rpx, ey + rpy * 0.3);
+          ctx.quadraticCurveTo(ex, ey - rpy * 1.1, ex + rpx, ey + rpy * 0.3);
+        } else {
+          ctx.moveTo(ex - rpx, ey - rpy * 0.2);
+          ctx.quadraticCurveTo(ex, ey + rpy * 0.9, ex + rpx, ey - rpy * 0.2);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
     }
     return;
   }
