@@ -13,6 +13,41 @@ const DEFAULT_ANCHORS = {
   wingBase: [0.50, 0.12]
 };
 
+function featherTopEdge(canvas, frac = 0.16) {
+  const c = document.createElement('canvas');
+  c.width = canvas.width;
+  c.height = canvas.height;
+  const g = c.getContext('2d');
+  g.drawImage(canvas, 0, 0);
+  const grad = g.createLinearGradient(0, 0, 0, c.height);
+  grad.addColorStop(0, 'rgba(0,0,0,0)');
+  grad.addColorStop(frac * 0.55, 'rgba(0,0,0,0.72)');
+  grad.addColorStop(frac, 'rgba(0,0,0,1)');
+  grad.addColorStop(1, 'rgba(0,0,0,1)');
+  g.globalCompositeOperation = 'destination-in';
+  g.fillStyle = grad;
+  g.fillRect(0, 0, c.width, c.height);
+  g.globalCompositeOperation = 'source-over';
+  return c;
+}
+
+function featherBottomEdge(canvas, frac = 0.08) {
+  const c = document.createElement('canvas');
+  c.width = canvas.width;
+  c.height = canvas.height;
+  const g = c.getContext('2d');
+  g.drawImage(canvas, 0, 0);
+  const grad = g.createLinearGradient(0, 0, 0, c.height);
+  grad.addColorStop(0, 'rgba(0,0,0,1)');
+  grad.addColorStop(1 - frac, 'rgba(0,0,0,1)');
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  g.globalCompositeOperation = 'destination-in';
+  g.fillStyle = grad;
+  g.fillRect(0, 0, c.width, c.height);
+  g.globalCompositeOperation = 'source-over';
+  return c;
+}
+
 function makeTintedCopy(canvas, tint = 'rgba(60,40,60,0.18)') {
   const c = document.createElement('canvas');
   c.width = canvas.width;
@@ -34,27 +69,31 @@ export function buildRig(parts, def = {}) {
   };
 
   const pivots = {
-    head: [headOpen.w * 0.40, headOpen.h * 0.90],
-    frontLeg: [frontLeg.w * 0.50, frontLeg.h * 0.08],
-    hindLeg: [hindLeg.w * 0.50, hindLeg.h * 0.08],
-    tail: [tail.w * 0.95, tail.h * 0.50],
-    nearWing: [nearWing.w * 0.18, nearWing.h * 0.88],
-    farWing: [farWing.w * 0.18, farWing.h * 0.88]
+    head: [headOpen.w * 0.42, headOpen.h * 0.88],
+    frontLeg: [frontLeg.w * 0.48, frontLeg.h * 0.14],
+    hindLeg: [hindLeg.w * 0.50, hindLeg.h * 0.16],
+    tail: [tail.w * 0.94, tail.h * 0.62],
+    nearWing: [nearWing.w * 0.08, nearWing.h * 0.72],
+    farWing: [farWing.w * 0.08, farWing.h * 0.72]
   };
 
-  const frontLegFar = makeTintedCopy(frontLeg.canvas);
-  const hindLegFar = makeTintedCopy(hindLeg.canvas);
+  const headOpenSoft = featherBottomEdge(headOpen.canvas, 0.08);
+  const headClosedSoft = featherBottomEdge(headClosed.canvas, 0.08);
+  const frontLegFeathered = featherTopEdge(frontLeg.canvas, 0.15);
+  const hindLegFeathered = featherTopEdge(hindLeg.canvas, 0.15);
+  const frontLegFar = makeTintedCopy(frontLegFeathered);
+  const hindLegFar = makeTintedCopy(hindLegFeathered);
   const farWingTinted = makeTintedCopy(farWing.canvas, 'rgba(60,40,60,0.10)');
 
   const rig = {
     def,
     parts: {
-      headOpen,
-      headClosed,
+      headOpen: { ...headOpen, canvas: headOpenSoft },
+      headClosed: { ...headClosed, canvas: headClosedSoft },
       torso,
       tail,
-      frontLeg,
-      hindLeg,
+      frontLeg: { ...frontLeg, canvas: frontLegFeathered },
+      hindLeg: { ...hindLeg, canvas: hindLegFeathered },
       nearWing,
       farWing,
       frontLegFar,
@@ -171,9 +210,9 @@ export function drawRig(ctx, rig, pose, targetH, showAnchors = false) {
   const breathe = pose.breathe || 0;
   const wingRot = pose.wingRot || 0;
 
-  // 1. Far wing
+  // 1. Far wing (flipped horizontally sx=-1 so wings sweep gracefully UP & BACKWARD behind the back!)
   if (rig.def.canFly !== false) {
-    drawPart(ctx, parts.farWingTinted, wbX + 8, wbY - 4, pivots.farWing[0], pivots.farWing[1], wingRot * 0.85 - 0.08);
+    drawPart(ctx, parts.farWingTinted, wbX + 10, wbY - 6, pivots.farWing[0], pivots.farWing[1], -wingRot * 0.85 + 0.12, -1, 1);
   }
   // 2. Far hind leg
   drawPart(ctx, parts.hindLegFar, hfX, hfY, pivots.hindLeg[0], pivots.hindLeg[1], pose.legFH || 0);
@@ -191,13 +230,13 @@ export function drawRig(ctx, rig, pose, targetH, showAnchors = false) {
   drawPart(ctx, parts.hindLeg.canvas, hnX, hnY, pivots.hindLeg[0], pivots.hindLeg[1], pose.legNH || 0);
   // 7. Near front leg
   drawPart(ctx, parts.frontLeg.canvas, snX, snY, pivots.frontLeg[0], pivots.frontLeg[1], pose.legNF || 0);
-  // 8. Head (open or closed happy blink)
+  // 8. Near wing (sweeping gracefully backward behind the head/ears!)
+  if (rig.def.canFly !== false) {
+    drawPart(ctx, parts.nearWing.canvas, wbX, wbY, pivots.nearWing[0], pivots.nearWing[1], -wingRot, -1, 1);
+  }
+  // 9. Head (open or closed happy blink — always cleanly in front of neck & wing base)
   const headCanvas = pose.blink ? parts.headClosed.canvas : parts.headOpen.canvas;
   drawPart(ctx, headCanvas, neckX, neckY + (pose.headY || 0), pivots.head[0], pivots.head[1], pose.headRot || 0);
-  // 9. Near wing
-  if (rig.def.canFly !== false) {
-    drawPart(ctx, parts.nearWing.canvas, wbX, wbY, pivots.nearWing[0], pivots.nearWing[1], wingRot);
-  }
 
   // Optional debug anchor dots for rig-lab.html
   if (showAnchors) {

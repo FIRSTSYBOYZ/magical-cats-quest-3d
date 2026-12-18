@@ -8,6 +8,19 @@ export const CAT_CATALOG = [
     power: 'ริบบิ้นเวทมนตร์สายรุ้ง',
     sheet: './assets/cat_rainbow_crown.jpg',
     walkSheet: './assets/walk_rainbowCrown.jpg',
+    partsSheet: './assets/parts_rainbowCrown.jpg',
+    rig: {
+      scaleTune: 1.0,
+      anchors: {
+        neck: [0.80, 0.30],
+        shoulderNear: [0.72, 0.70],
+        shoulderFar: [0.62, 0.68],
+        hipNear: [0.24, 0.68],
+        hipFar: [0.34, 0.66],
+        tailBase: [0.08, 0.36],
+        wingBase: [0.56, 0.24]
+      }
+    },
     accent: '#ec4899',
     particle: '#fbcfe8',
     note: 880.0,
@@ -27,6 +40,7 @@ export const CAT_CATALOG = [
     icon: '🌼',
     power: 'เบ่งบานดอกไม้ทองคำ',
     sheet: './assets/cat_sprout.jpg',
+    walkSheet: './assets/walk_sprout.jpg',
     accent: '#eab308',
     particle: '#fde047',
     note: 523.25,
@@ -57,6 +71,7 @@ export const CAT_CATALOG = [
     icon: '🌸',
     power: 'กลีบซากุระโปรยปราย',
     sheet: './assets/cat_sakura_deer.jpg',
+    walkSheet: './assets/walk_sakuraDeer.jpg',
     accent: '#f472b6',
     particle: '#fbcfe8',
     note: 659.25,
@@ -249,6 +264,20 @@ export const CAT_CATALOG = [
     icon: '☁️',
     power: 'ปีกขนนกขาว & ปุยเมฆ',
     sheet: './assets/cat_cloud.jpg',
+    walkSheet: './assets/walk_cloud.jpg',
+    partsSheet: './assets/parts_cloud.jpg',
+    rig: {
+      scaleTune: 1.0,
+      anchors: {
+        neck: [0.80, 0.32],
+        shoulderNear: [0.72, 0.70],
+        shoulderFar: [0.62, 0.68],
+        hipNear: [0.24, 0.68],
+        hipFar: [0.34, 0.66],
+        tailBase: [0.08, 0.34],
+        wingBase: [0.56, 0.24]
+      }
+    },
     accent: '#38bdf8',
     particle: '#e0f2fe',
     note: 830.61,
