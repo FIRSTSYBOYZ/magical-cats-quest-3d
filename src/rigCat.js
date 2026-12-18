@@ -4,13 +4,22 @@
 //   4: frontLeg, 5: hindLeg, 6: nearWing (base at bottom-left), 7: farWing
 
 const DEFAULT_ANCHORS = {
-  neck: [0.82, 0.28],
-  shoulderNear: [0.72, 0.80],
-  shoulderFar: [0.64, 0.76],
-  hipNear: [0.24, 0.80],
-  hipFar: [0.32, 0.76],
-  tailBase: [0.04, 0.36],
-  wingBase: [0.50, 0.12]
+  neck: [0.84, 0.26],
+  shoulderNear: [0.76, 0.66],
+  shoulderFar: [0.83, 0.62],
+  hipNear: [0.20, 0.62],
+  hipFar: [0.29, 0.58],
+  tailBase: [0.06, 0.32],
+  wingBase: [0.54, 0.22]
+};
+
+const DEFAULT_PART_SCALES = {
+  head: 1.0,
+  torso: [1.14, 0.94],
+  frontLeg: [0.64, 0.68],
+  hindLeg: [0.60, 0.68],
+  tail: 0.90,
+  wing: 0.92
 };
 
 function featherTopEdge(canvas, frac = 0.16) {
@@ -67,6 +76,10 @@ export function buildRig(parts, def = {}) {
     ...DEFAULT_ANCHORS,
     ...(def.rig && def.rig.anchors ? def.rig.anchors : {})
   };
+  const partScales = {
+    ...DEFAULT_PART_SCALES,
+    ...(def.rig && def.rig.partScales ? def.rig.partScales : {})
+  };
 
   const pivots = {
     head: [headOpen.w * 0.42, headOpen.h * 0.88],
@@ -79,8 +92,8 @@ export function buildRig(parts, def = {}) {
 
   const headOpenSoft = featherBottomEdge(headOpen.canvas, 0.08);
   const headClosedSoft = featherBottomEdge(headClosed.canvas, 0.08);
-  const frontLegFeathered = featherTopEdge(frontLeg.canvas, 0.15);
-  const hindLegFeathered = featherTopEdge(hindLeg.canvas, 0.15);
+  const frontLegFeathered = featherTopEdge(frontLeg.canvas, 0.16);
+  const hindLegFeathered = featherTopEdge(hindLeg.canvas, 0.16);
   const frontLegFar = makeTintedCopy(frontLegFeathered);
   const hindLegFar = makeTintedCopy(hindLegFeathered);
   const farWingTinted = makeTintedCopy(farWing.canvas, 'rgba(60,40,60,0.10)');
@@ -102,10 +115,12 @@ export function buildRig(parts, def = {}) {
     },
     pivots,
     anchors,
+    partScales,
     scaleTune: (def.rig && def.rig.scaleTune) || 1.0,
     restH: 100,
     footOffsetY: 0,
-    centerOffsetX: 0
+    centerOffsetX: 0,
+    hindLegYComp: 1.0
   };
 
   recomputeRigMetrics(rig);
@@ -116,16 +131,25 @@ export function recomputeRigMetrics(rig) {
   const { torso, headOpen, frontLeg, hindLeg } = rig.parts;
   const a = rig.anchors;
   const pv = rig.pivots;
+  const ps = rig.partScales;
 
-  // Torso local coordinates: (0,0) is torso top-left
-  const headTopY = a.neck[1] * torso.h - pv.head[1];
-  const flBotY = a.shoulderNear[1] * torso.h + (frontLeg.h - pv.frontLeg[1]);
-  const hlBotY = a.hipNear[1] * torso.h + (hindLeg.h - pv.hindLeg[1]);
+  const tW = torso.w * ps.torso[0];
+  const tH = torso.h * ps.torso[1];
+
+  // Auto-level hind paw to match front paw baseline at rest!
+  const flDrop = (frontLeg.h - pv.frontLeg[1]) * ps.frontLeg[1];
+  const flBotY = a.shoulderNear[1] * tH + flDrop;
+  const rawHlDrop = (hindLeg.h - pv.hindLeg[1]) * ps.hindLeg[1];
+  const neededHlDrop = flBotY - a.hipNear[1] * tH;
+  rig.hindLegYComp = rawHlDrop > 10 ? Math.max(0.82, Math.min(1.18, neededHlDrop / rawHlDrop)) : 1.0;
+
+  const hlBotY = a.hipNear[1] * tH + rawHlDrop * rig.hindLegYComp;
+  const headTopY = a.neck[1] * tH - pv.head[1] * ps.head;
   const pawBotY = Math.max(flBotY, hlBotY);
 
   rig.restH = Math.max(40, pawBotY - headTopY);
   rig.footOffsetY = pawBotY;
-  rig.centerOffsetX = torso.w * 0.52;
+  rig.centerOffsetX = tW * 0.52;
 }
 
 function drawPart(ctx, canvas, ax, ay, px, py, rot, sx = 1, sy = 1) {
@@ -137,7 +161,7 @@ function drawPart(ctx, canvas, ax, ay, px, py, rot, sx = 1, sy = 1) {
   ctx.restore();
 }
 
-function drawBentTail(ctx, tailPart, ax, ay, px, py, baseRot, tailBend) {
+function drawBentTail(ctx, tailPart, ax, ay, px, py, baseRot, tailBend, scale = 1.0) {
   const img = tailPart.canvas;
   const w = img.width;
   const h = img.height;
@@ -147,8 +171,7 @@ function drawBentTail(ctx, tailPart, ax, ay, px, py, baseRot, tailBend) {
   ctx.save();
   ctx.translate(ax, ay);
   ctx.rotate(baseRot);
-  // Start at tail base (right end of tail sprite) and walk leftward in 6 segments
-  ctx.translate(0, 0);
+  if (scale !== 1) ctx.scale(scale, scale);
 
   let curX = 0;
   let curY = 0;
@@ -181,11 +204,13 @@ function drawBentTail(ctx, tailPart, ax, ay, px, py, baseRot, tailBend) {
  * Paws land at y = +6, total rest height matches targetH.
  */
 export function drawRig(ctx, rig, pose, targetH, showAnchors = false) {
-  const { parts, anchors, pivots } = rig;
+  const { parts, anchors, pivots, partScales: ps } = rig;
   const torso = parts.torso;
+  const tW = torso.w * ps.torso[0];
+  const tH = torso.h * ps.torso[1];
   const sc = (targetH / rig.restH) * rig.scaleTune;
 
-  const anchorPt = key => [anchors[key][0] * torso.w, anchors[key][1] * torso.h];
+  const anchorPt = key => [anchors[key][0] * tW, anchors[key][1] * tH];
   const [neckX, neckY] = anchorPt('neck');
   const [snX, snY] = anchorPt('shoulderNear');
   const [sfX, sfY] = anchorPt('shoulderFar');
@@ -209,34 +234,38 @@ export function drawRig(ctx, rig, pose, targetH, showAnchors = false) {
 
   const breathe = pose.breathe || 0;
   const wingRot = pose.wingRot || 0;
+  const [flSX, flSY] = ps.frontLeg;
+  const [hlSX, hlSYRaw] = ps.hindLeg;
+  const hlSY = hlSYRaw * rig.hindLegYComp;
+  const farMul = 0.94;
 
   // 1. Far wing (flipped horizontally sx=-1 so wings sweep gracefully UP & BACKWARD behind the back!)
   if (rig.def.canFly !== false) {
-    drawPart(ctx, parts.farWingTinted, wbX + 10, wbY - 6, pivots.farWing[0], pivots.farWing[1], -wingRot * 0.85 + 0.12, -1, 1);
+    drawPart(ctx, parts.farWingTinted, wbX + 10, wbY - 6, pivots.farWing[0], pivots.farWing[1], -wingRot * 0.85 + 0.12, -ps.wing, ps.wing);
   }
-  // 2. Far hind leg
-  drawPart(ctx, parts.hindLegFar, hfX, hfY, pivots.hindLeg[0], pivots.hindLeg[1], pose.legFH || 0);
+  // 2. Far hind leg (slightly smaller for 2.5D depth)
+  drawPart(ctx, parts.hindLegFar, hfX, hfY, pivots.hindLeg[0], pivots.hindLeg[1], pose.legFH || 0, hlSX * farMul, hlSY * farMul);
   // 3. Far front leg
-  drawPart(ctx, parts.frontLegFar, sfX, sfY, pivots.frontLeg[0], pivots.frontLeg[1], pose.legFF || 0);
+  drawPart(ctx, parts.frontLegFar, sfX, sfY, pivots.frontLeg[0], pivots.frontLeg[1], pose.legFF || 0, flSX * farMul, flSY * farMul);
   // 4. Tail (6-strip progressive bend)
-  drawBentTail(ctx, parts.tail, tbX, tbY, pivots.tail[0], pivots.tail[1], pose.tailRot || 0, pose.tailBend || 0);
-  // 5. Torso (with gentle breathing scale around torso center)
+  drawBentTail(ctx, parts.tail, tbX, tbY, pivots.tail[0], pivots.tail[1], pose.tailRot || 0, pose.tailBend || 0, ps.tail);
+  // 5. Torso (sleek scaled kitten body with gentle breathing)
   ctx.save();
-  ctx.translate(torso.w * 0.5, torso.h * 0.5);
-  ctx.scale(1 - breathe * 0.4, 1 + breathe);
+  ctx.translate(tW * 0.5, tH * 0.5);
+  ctx.scale(ps.torso[0] * (1 - breathe * 0.4), ps.torso[1] * (1 + breathe));
   ctx.drawImage(torso.canvas, -torso.w * 0.5, -torso.h * 0.5);
   ctx.restore();
   // 6. Near hind leg
-  drawPart(ctx, parts.hindLeg.canvas, hnX, hnY, pivots.hindLeg[0], pivots.hindLeg[1], pose.legNH || 0);
+  drawPart(ctx, parts.hindLeg.canvas, hnX, hnY, pivots.hindLeg[0], pivots.hindLeg[1], pose.legNH || 0, hlSX, hlSY);
   // 7. Near front leg
-  drawPart(ctx, parts.frontLeg.canvas, snX, snY, pivots.frontLeg[0], pivots.frontLeg[1], pose.legNF || 0);
+  drawPart(ctx, parts.frontLeg.canvas, snX, snY, pivots.frontLeg[0], pivots.frontLeg[1], pose.legNF || 0, flSX, flSY);
   // 8. Near wing (sweeping gracefully backward behind the head/ears!)
   if (rig.def.canFly !== false) {
-    drawPart(ctx, parts.nearWing.canvas, wbX, wbY, pivots.nearWing[0], pivots.nearWing[1], -wingRot, -1, 1);
+    drawPart(ctx, parts.nearWing.canvas, wbX, wbY, pivots.nearWing[0], pivots.nearWing[1], -wingRot, -ps.wing, ps.wing);
   }
   // 9. Head (open or closed happy blink — always cleanly in front of neck & wing base)
   const headCanvas = pose.blink ? parts.headClosed.canvas : parts.headOpen.canvas;
-  drawPart(ctx, headCanvas, neckX, neckY + (pose.headY || 0), pivots.head[0], pivots.head[1], pose.headRot || 0);
+  drawPart(ctx, headCanvas, neckX, neckY + (pose.headY || 0), pivots.head[0], pivots.head[1], pose.headRot || 0, ps.head, ps.head);
 
   // Optional debug anchor dots for rig-lab.html
   if (showAnchors) {
@@ -293,7 +322,7 @@ export function computeRigPose(cat, elapsed, dt) {
   if (cat.state === 'walk' || cat.state === 'run' || cat.state === 'chase') {
     const fast = cat.state === 'run' || cat.state === 'chase';
     const ph = cat.rigPhase || 0;
-    const A = fast ? 0.68 : 0.42;
+    const A = fast ? 0.58 : 0.36;
 
     // Diagonal gait pairs (near-front + far-hind together, near-hind + far-front opposite)
     pose.legNF = A * Math.sin(ph);

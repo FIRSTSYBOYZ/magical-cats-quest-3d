@@ -11,14 +11,22 @@ export const CAT_CATALOG = [
     partsSheet: './assets/parts_rainbowCrown.jpg',
     rig: {
       scaleTune: 1.0,
+      partScales: {
+        head: 1.02,
+        torso: [1.14, 0.94],
+        frontLeg: [0.64, 0.68],
+        hindLeg: [0.60, 0.68],
+        tail: 0.90,
+        wing: 0.94
+      },
       anchors: {
-        neck: [0.80, 0.30],
-        shoulderNear: [0.72, 0.70],
-        shoulderFar: [0.62, 0.68],
-        hipNear: [0.24, 0.68],
-        hipFar: [0.34, 0.66],
-        tailBase: [0.08, 0.36],
-        wingBase: [0.56, 0.24]
+        neck: [0.84, 0.28],
+        shoulderNear: [0.76, 0.66],
+        shoulderFar: [0.84, 0.62],
+        hipNear: [0.20, 0.62],
+        hipFar: [0.30, 0.58],
+        tailBase: [0.06, 0.34],
+        wingBase: [0.54, 0.22]
       }
     },
     accent: '#ec4899',
@@ -268,14 +276,22 @@ export const CAT_CATALOG = [
     partsSheet: './assets/parts_cloud.jpg',
     rig: {
       scaleTune: 1.0,
+      partScales: {
+        head: 1.02,
+        torso: [1.16, 0.94],
+        frontLeg: [0.62, 0.66],
+        hindLeg: [0.58, 0.66],
+        tail: 0.92,
+        wing: 0.90
+      },
       anchors: {
-        neck: [0.80, 0.32],
-        shoulderNear: [0.72, 0.70],
-        shoulderFar: [0.62, 0.68],
-        hipNear: [0.24, 0.68],
-        hipFar: [0.34, 0.66],
-        tailBase: [0.08, 0.34],
-        wingBase: [0.56, 0.24]
+        neck: [0.84, 0.28],
+        shoulderNear: [0.76, 0.68],
+        shoulderFar: [0.84, 0.64],
+        hipNear: [0.20, 0.64],
+        hipFar: [0.30, 0.60],
+        tailBase: [0.06, 0.32],
+        wingBase: [0.54, 0.22]
       }
     },
     accent: '#38bdf8',
